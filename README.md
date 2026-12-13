@@ -32,7 +32,8 @@ ChronoDesk/
 ├─ frontend/          # Next.js (App Router, Tailwind)
 ├─ backend/           # FastAPI, collectors, LangChain, LangGraph
 ├─ eval/questions.csv # time-scoped test questions for RAGAS
-├─ docker-compose.yml # Postgres + Neo4j + collector
+├─ docker-compose.yml # Postgres + Neo4j + collector + backup
+├─ ops/backup.sh      # daily pg_dump, newest 7 kept in ./backups/
 └─ .env.example       # copy to .env (never commit .env)
 ```
 
@@ -40,7 +41,7 @@ ChronoDesk/
 
 ```bash
 cp .env.example .env          # then set passwords
-docker compose up -d --build  # Postgres :5432, Neo4j :7474 / :7687, collector (24/7)
+docker compose up -d --build  # Postgres :5432, Neo4j :7474 / :7687, collector (24/7), daily backup
 
 cd backend && uv sync && uv run chronodesk-backend   # http://127.0.0.1:8000/docs
 cd frontend && npm install && npm run dev            # http://localhost:3000
@@ -55,10 +56,33 @@ The `collector` service runs all the time while Docker is up:
 | News | RSS: CoinDesk, Cointelegraph, The Block, Decrypt | every 20 min (`NEWS_INTERVAL_MINUTES`) |
 | Options | Deribit `get_book_summary_by_currency` (all BTC options) | every hour at :00 UTC |
 | Enrich | local LLM via Ollama: tag, translate, group duplicates | every 5 min (`ENRICH_INTERVAL_MINUTES`) |
+| Retention | thin old options snapshots (see below) | daily 03:30 UTC |
 
 Deribit's free API only gives the current state, so these hourly snapshots are the history.
 All times are stored in UTC. Logs: `docker compose logs -f collector`.
 To run it outside Docker: `cd backend && uv run chronodesk-collect`.
+
+### Data retention and backups
+
+| Data | Kept | Why |
+|---|---|---|
+| News articles | forever | raw material for the time-aware knowledge graph |
+| Options snapshots, last 30 days | every hourly snapshot | detail for the charts |
+| Options snapshots, older | one per day: the one nearest 08:00 UTC (Deribit settlement) | ~1,000 rows per snapshot would grow ~3 GB a year; daily rows keep expired contracts, e.g. to compare max pain with the settlement price later |
+
+- The 30 days are `OPTIONS_HOURLY_DAYS` in `.env`. Logic and tests: `backend/src/chronodesk_backend/options/retention.py`, `backend/tests/test_retention.py`. Run it by hand: `cd backend && uv run python -m chronodesk_backend.options.retention`.
+- **Backups**: the `backup` service (`ops/backup.sh`) writes `pg_dump` files (custom format) to `./backups/` at start-up and every day at 03:00 UTC, and keeps the newest 7 (`BACKUP_KEEP`). The folder is git-ignored. Logs: `docker compose logs backup`.
+- **Restore** a backup (replaces the current tables):
+
+  ```bash
+  docker compose stop collector
+  docker exec -i chronodesk-postgres-1 sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --no-owner' < backups/chronodesk-YYYYMMDD-HHMM.dump
+  docker compose start collector
+  ```
+
+- Neo4j is not backed up: the graph is built from Postgres and can be rebuilt at any time.
+- Optional database test (uses a throw-away database whose name contains `test`):
+  `TEST_DATABASE_URL=postgresql+psycopg://USER:PASS@localhost:5432/chronodesk_test uv run pytest`
 
 ### Local AI (Ollama)
 
@@ -126,6 +150,7 @@ flowchart LR
 - [x] Week 1: collectors for news and options snapshots
 - [x] Feature 1 · News: tagging, Thai translation, duplicate grouping, `/news` page with filters and EN/TH switch
 - [x] Feature 2 · Options: max pain, put/call ratio, IV smile and term structure, OI change, `/options` page with charts (EN/TH switch now in the top bar on every page)
+- [x] Data retention: hourly options for 30 days then one per day, news kept forever, daily `pg_dump` backups (newest 7)
 - [ ] Feature 3 · Ask
 - [ ] Feature 4 · Brief
 - [ ] Evaluation: vanilla RAG vs. RAG + time filter vs. temporal GraphRAG (RAGAS)

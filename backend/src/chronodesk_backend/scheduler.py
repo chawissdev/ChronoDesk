@@ -4,6 +4,8 @@
 - Enrichment (tag, translate, cluster): every ENRICH_INTERVAL_MINUTES (default 5);
   skipped quietly while Ollama is not running
 - BTC options: every hour at minute 0 (UTC)
+- Retention: daily at 03:30 UTC, options older than OPTIONS_HOURLY_DAYS are
+  thinned to one snapshot a day (news is kept forever)
 News and enrichment also run at start-up; options too, unless the last
 snapshot is under 55 minutes old.
 """
@@ -18,6 +20,7 @@ from chronodesk_backend.collectors.news import collect_news
 from chronodesk_backend.config import ENRICH_INTERVAL_MINUTES, NEWS_INTERVAL_MINUTES
 from chronodesk_backend.db import init_db
 from chronodesk_backend.enrich.pipeline import run_enrichment
+from chronodesk_backend.options.retention import prune_options
 
 log = logging.getLogger("chronodesk.scheduler")
 
@@ -54,6 +57,11 @@ def main() -> None:
     sched.add_job(
         options, "cron", minute=0, id="options", name="options", coalesce=True, misfire_grace_time=600
     )
+    # After the 03:00 UTC backup (backup service in docker-compose.yml).
+    sched.add_job(
+        _safe(prune_options), "cron", hour=3, minute=30, id="retention", name="retention",
+        coalesce=True, misfire_grace_time=3600,
+    )
     # Enrichment can take minutes, so it runs inside the scheduler (its own thread,
     # never two at once) instead of blocking start-up.
     sched.add_job(
@@ -67,7 +75,7 @@ def main() -> None:
         next_run_time=datetime.now(timezone.utc),
     )
     log.info(
-        "collectors running: news every %d min, enrich every %d min, options hourly",
+        "collectors running: news every %d min, enrich every %d min, options hourly, retention 03:30 UTC",
         NEWS_INTERVAL_MINUTES,
         ENRICH_INTERVAL_MINUTES,
     )

@@ -18,6 +18,13 @@ USER_AGENT = "ChronoDesk/0.1 (+https://github.com/chawissdev/ChronoDesk)"
 
 NEWS_INTERVAL_MINUTES = int(os.environ.get("NEWS_INTERVAL_MINUTES", "20"))
 
+# --- Data retention ---
+# Options snapshots: keep every hourly snapshot for this many days; older days keep
+# one snapshot per day (the one nearest 08:00 UTC, Deribit's settlement time).
+# News articles are never deleted.
+OPTIONS_HOURLY_DAYS = int(os.environ.get("OPTIONS_HOURLY_DAYS", "30"))
+OPTIONS_DAILY_HOUR_UTC = 8
+
 # --- LLM (Ollama) ---
 # Local Ollama by default. For Ollama Cloud set OLLAMA_BASE_URL=https://ollama.com
 # and OLLAMA_API_KEY (needs a paid plan or credits).

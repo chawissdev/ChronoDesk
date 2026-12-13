@@ -52,6 +52,25 @@ services:
       postgres:
         condition: service_healthy
 
+  # Daily pg_dump to ./backups on the host (git-ignored), newest 7 kept.
+  # Runs at start-up and every day at 03:00 UTC, before the 03:30 retention job.
+  backup:
+    image: postgres:17
+    restart: unless-stopped
+    entrypoint: ["sh", "/backup.sh"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-chronodesk}
+      POSTGRES_DB: ${POSTGRES_DB:-chronodesk}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      BACKUP_KEEP: ${BACKUP_KEEP:-7}
+      BACKUP_HOUR_UTC: ${BACKUP_HOUR_UTC:-3}
+    volumes:
+      - ./ops/backup.sh:/backup.sh:ro
+      - ./backups:/backups
+    depends_on:
+      postgres:
+        condition: service_healthy
+
 volumes:
   postgres_data:
   neo4j_data:
