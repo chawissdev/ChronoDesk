@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from chronodesk_backend.db import articles, engine, options_snapshots
@@ -368,3 +369,46 @@ def option_history(
         p["put_call_ratio"] = analytics.put_call_ratio(p["put_oi"], p["call_oi"])
         p["call_oi"], p["put_oi"] = round(p["call_oi"], 1), round(p["put_oi"], 1)
     return points
+
+
+# --- Feature 3: Ask --------------------------------------------------------------
+
+
+class AskRequest(BaseModel):
+    question: str = Field(min_length=3, max_length=500)
+    lang: Literal["en", "th"] = "en"
+    mode: Literal["graph", "time", "vanilla"] = "graph"
+    time_from: date | None = Field(None, description="Optional start day (Asia/Bangkok); overrides the question")
+    time_to: date | None = Field(None, description="Optional last day, included")
+
+
+def _ask_backends_up() -> None:
+    from chronodesk_backend.graph.store import neo4j_available
+    from chronodesk_backend.llm import ollama_available
+
+    if not ollama_available():
+        raise HTTPException(503, "The local AI model (Ollama) is not running.")
+    if not neo4j_available():
+        raise HTTPException(503, "The knowledge graph (Neo4j) is not running.")
+
+
+@router.post("/ask")
+def ask_question(req: AskRequest) -> dict:
+    """Answer a question about the news in a time window, citing titles and links."""
+    from chronodesk_backend.agents.ask import ask
+
+    if req.time_from and req.time_to and req.time_from > req.time_to:
+        raise HTTPException(422, "time_from must be on or before time_to")
+    _ask_backends_up()
+    return ask(req.question, lang=req.lang, mode=req.mode, time_from=req.time_from, time_to=req.time_to)
+
+
+@router.get("/graph/stats")
+def graph_stats() -> dict:
+    """Size of the knowledge graph in Neo4j."""
+    from chronodesk_backend.graph.store import graph_stats as stats_
+    from chronodesk_backend.graph.store import neo4j_available
+
+    if not neo4j_available():
+        raise HTTPException(503, "The knowledge graph (Neo4j) is not running.")
+    return stats_()

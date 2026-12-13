@@ -43,3 +43,14 @@ ENRICH_BATCH = int(os.environ.get("ENRICH_BATCH", "20"))
 # published within DEDUPE_WINDOW_HOURS of each other count as the same story.
 DEDUPE_THRESHOLD = float(os.environ.get("DEDUPE_THRESHOLD", "0.80"))
 DEDUPE_WINDOW_HOURS = int(os.environ.get("DEDUPE_WINDOW_HOURS", "48"))
+
+# --- Knowledge graph (Feature 3) ---
+# Neo4j holds a copy built from Postgres (articles, coins, entities, dated facts),
+# so it can always be rebuilt: uv run chronodesk-graph --rebuild
+NEO4J_URI = os.environ.get("NEO4J_URI", "bolt://localhost:7687")
+NEO4J_USER = os.environ.get("NEO4J_USER", "neo4j")
+NEO4J_PASSWORD = os.environ.get("NEO4J_PASSWORD", "")
+
+# --- Ask (Feature 3) ---
+ASK_TOP_K = int(os.environ.get("ASK_TOP_K", "6"))  # articles given to the model
+ASK_DEFAULT_DAYS = int(os.environ.get("ASK_DEFAULT_DAYS", "7"))  # when the question names no time

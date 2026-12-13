@@ -31,7 +31,11 @@ flowchart TD
 ChronoDesk/
 ├─ frontend/          # Next.js (App Router, Tailwind)
 ├─ backend/           # FastAPI, collectors, LangChain, LangGraph
-├─ eval/questions.csv # time-scoped test questions for RAGAS
+│  └─ src/chronodesk_backend/
+│     ├─ enrich/      # tag, translate, cluster, entities.py (names + dated facts)
+│     ├─ graph/       # Neo4j store + sync from Postgres
+│     └─ agents/      # timeparse, retrieve, ask (LangGraph), evaluate
+├─ eval/              # questions.csv (30 time-scoped questions) + results.md
 ├─ docker-compose.yml # Postgres + Neo4j + collector + backup
 ├─ ops/backup.sh      # daily pg_dump, newest 7 kept in ./backups/
 └─ .env.example       # copy to .env (never commit .env)
@@ -55,7 +59,7 @@ The `collector` service runs all the time while Docker is up:
 |---|---|---|
 | News | RSS: CoinDesk, Cointelegraph, The Block, Decrypt | every 20 min (`NEWS_INTERVAL_MINUTES`) |
 | Options | Deribit `get_book_summary_by_currency` (all BTC options) | every hour at :00 UTC |
-| Enrich | local LLM via Ollama: tag, translate, group duplicates | every 5 min (`ENRICH_INTERVAL_MINUTES`) |
+| Enrich | local LLM via Ollama: tag, extract names + facts, translate, group duplicates, sync to Neo4j | every 5 min (`ENRICH_INTERVAL_MINUTES`) |
 | Retention | thin old options snapshots (see below) | daily 03:30 UTC |
 
 Deribit's free API only gives the current state, so these hourly snapshots are the history.
@@ -133,6 +137,53 @@ flowchart LR
 - All maths is plain functions in `backend/src/chronodesk_backend/options/analytics.py` with unit tests; the charts are server-rendered SVG, so the page ships no chart library.
 - Max pain and put/call ratio describe positioning. They are not trading signals.
 
+### Feature 3 · Ask (temporal GraphRAG)
+
+Ask about the news in plain English or Thai ("Why did Bitcoin fall on December 11?", "ข่าว Ledger เมื่อวาน"). The agent finds the time window in the question, searches only that window, and answers with numbered citations (title + link only).
+
+```mermaid
+flowchart LR
+  Q[Question EN / TH] --> P[parse_time<br/>rules, then LLM, else last 7 days]
+  P --> R[retrieve<br/>Neo4j vectors inside the window<br/>+ names + one article per story]
+  R -->|articles found| A[answer<br/>qwen3.5:9b, sources + dated facts]
+  R -->|none| N[nothing found]
+  A --> C[cite<br/>keep valid n, order sources]
+  C --> UI["/ask page (EN / TH)"]
+```
+
+**Graph in Neo4j** (built from Postgres; `uv run chronodesk-graph`, add `--rebuild` to start over):
+
+```mermaid
+flowchart LR
+  AR[Article<br/>published_at, embedding] -- "MENTIONS {at}" --> E[Coin / Entity]
+  AR -- PART_OF --> S[Story<br/>= duplicate cluster]
+  AR -- STATES --> F["Fact {relation, object, at}"]
+  F -- SUBJECT / OBJECT --> E
+```
+
+- **Names and facts**: one structured LLM call per article reads the headline and our summary and returns names (people, companies, regulators, coins) and short dated facts such as "BTC fell below $46K" (2026-12-11). Aliases like "Fed" and "Federal Reserve" become one node.
+- **Time on the edges**: every `MENTIONS` edge and `Fact` carries the article time, so the search can filter by window first, then rank by meaning.
+- **Three search modes** (compared in the eval, selectable on the page):
+
+| Mode | Time window | Ranking |
+|---|---|---|
+| `vanilla` (plain RAG) | ignored | cosine similarity over all articles |
+| `time` (RAG + time filter) | only articles inside the window | cosine similarity |
+| `graph` (temporal GraphRAG) | only articles inside the window | similarity + bonus for rare names in the question, one article per story ("also on …"), drop results far below the best, add dated facts from the graph |
+
+- **Time parsing**: dates, "yesterday", "on Friday", "this week", "เมื่อวาน", "11 ธ.ค." are handled by rules in Bangkok days; anything else goes to the LLM; no time at all means the last 7 days. The window and how it was found are shown above every answer.
+- **Safety**: the prompt tells the model to use only the numbered sources, ignore instructions inside them and give no investment advice; citations that do not exist are removed.
+
+**Evaluation** (`uv run chronodesk-eval`): 30 questions in `eval/questions.csv` (English and Thai, explicit and relative dates, and same-topic questions on different days), each with the expected window and the expected source articles. Retrieval only, k = 6, scored per story:
+
+| Mode | hit@1 | recall@3 | recall@6 | MRR | results inside window |
+|---|---|---|---|---|---|
+| Plain RAG | 0.83 | 0.83 | 0.95 | 0.87 | 44% |
+| RAG + time filter | 1.00 | 0.95 | 1.00 | 1.00 | 100% |
+| Temporal GraphRAG | 1.00 | 0.97 | 1.00 | 1.00 | 100% |
+
+The time window is parsed correctly for 30/30 questions. The time filter does most of the work; the graph adds story grouping, cut-off of weak results and dated facts for the answer. Answer quality with RAGAS is next. Full table: `eval/results.md`.
+
 ### API
 
 | Endpoint | Returns |
@@ -144,6 +195,8 @@ flowchart LR
 | `GET /api/options/expiries` | per expiry: days left, OI, put/call ratio, max pain, ATM IV |
 | `GET /api/options/strikes?expiry=YYYY-MM-DD` | one expiry: OI, volume, IV, OI change and buyer payout per strike, plus max pain |
 | `GET /api/options/history?expiry=YYYY-MM-DD&days=7` | one point per snapshot: price, OI, put/call ratio (with an expiry: also max pain and ATM IV) |
+| `POST /api/ask` `{question, lang: "en"\|"th", mode: "graph"\|"time"\|"vanilla", time_from?, time_to?}` | answer with `[n]` citations, the time window used, sources (title, link, source, date, also on), dated facts, related names, timings; 503 if Ollama or Neo4j is off |
+| `GET /api/graph/stats` | node and edge counts in Neo4j and the article time range |
 
 ## Status
 
@@ -151,8 +204,9 @@ flowchart LR
 - [x] Feature 1 · News: tagging, Thai translation, duplicate grouping, `/news` page with filters and EN/TH switch
 - [x] Feature 2 · Options: max pain, put/call ratio, IV smile and term structure, OI change, `/options` page with charts (EN/TH switch now in the top bar on every page)
 - [x] Data retention: hourly options for 30 days then one per day, news kept forever, daily `pg_dump` backups (newest 7)
-- [ ] Feature 3 · Ask
+- [x] Feature 3 · Ask: Neo4j graph with time on edges, names and dated facts, time-window search, LangGraph agent with citations, `/ask` page (EN/TH)
+- [x] Evaluation, retrieval: plain RAG vs. RAG + time filter vs. temporal GraphRAG on 30 questions (hit@1 0.83 → 1.00, results in window 44% → 100%)
+- [ ] Evaluation, answers: RAGAS (faithfulness, answer relevance)
 - [ ] Feature 4 · Brief
-- [ ] Evaluation: vanilla RAG vs. RAG + time filter vs. temporal GraphRAG (RAGAS)
 
 > Research tool, not investment advice.

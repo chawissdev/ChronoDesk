@@ -18,7 +18,7 @@ from sqlalchemy import (
     inspect,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, REAL
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, REAL
 
 from chronodesk_backend.config import DATABASE_URL
 
@@ -52,6 +52,14 @@ articles = Table(
     # Step 3, dedupe.py (EMBED_MODEL). Same cluster_id = same story.
     Column("embedding", ARRAY(REAL)),
     Column("cluster_id", BigInteger),
+    # Step 4, entities.py (LLM_MODEL): named things and up to 3 facts, for the graph.
+    # entities: [{"name", "type"}]; facts: [{"subject", "relation", "object"}]
+    Column("entities", JSONB),
+    Column("facts", JSONB),
+    Column("entities_at", DateTime(timezone=True)),
+    Column("entity_attempts", SmallInteger, nullable=False, server_default="0"),
+    # Step 5, graph/sync.py: copied into Neo4j (Feature 3). NULL = not yet.
+    Column("graph_synced_at", DateTime(timezone=True)),
     Index("ix_articles_published_at", "published_at"),
     Index("ix_articles_cluster_id", "cluster_id"),
 )
