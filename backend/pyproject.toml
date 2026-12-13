@@ -28,6 +28,7 @@ chronodesk-collect = "chronodesk_backend.scheduler:main"
 chronodesk-enrich = "chronodesk_backend.enrich.pipeline:main"
 chronodesk-graph = "chronodesk_backend.graph.sync:main"
 chronodesk-eval = "chronodesk_backend.agents.evaluate:main"
+chronodesk-brief = "chronodesk_backend.brief.store:main"
 
 [build-system]
 requires = ["uv_build>=0.13.1,<0.14.0"]

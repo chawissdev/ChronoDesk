@@ -2,6 +2,7 @@
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     Column,
     Date,
     DateTime,
@@ -86,6 +87,24 @@ options_snapshots = Table(
     UniqueConstraint("snapshot_at", "instrument_name", name="uq_snapshot_instrument"),
     Index("ix_options_snapshot_at", "snapshot_at"),
     Index("ix_options_expiry_snapshot", "expiry", "snapshot_at"),
+)
+
+# Feature 4: one market brief per Bangkok day, kept forever. Re-running a day replaces it.
+briefs = Table(
+    "briefs",
+    metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("brief_date", Date, nullable=False, unique=True),  # Asia/Bangkok day
+    # ok | no_ai (Ollama off, template text) | no_news (nothing new in the window)
+    Column("status", String(16), nullable=False),
+    # false = written before 07:00 Bangkok, so the window stops at that moment
+    Column("complete", Boolean, nullable=False, server_default="false"),
+    Column("window_start", DateTime(timezone=True), nullable=False),
+    Column("window_end", DateTime(timezone=True), nullable=False),
+    Column("content", JSONB, nullable=False),  # see agents/brief.py: assemble()
+    Column("generated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("attempts", SmallInteger, nullable=False, server_default="1"),
+    Column("duration_s", Float),
 )
 
 

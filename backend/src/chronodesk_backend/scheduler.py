@@ -6,6 +6,9 @@
 - BTC options: every hour at minute 0 (UTC)
 - Retention: daily at 03:30 UTC, options older than OPTIONS_HOURLY_DAYS are
   thinned to one snapshot a day (news is kept forever)
+- Brief: every hour at minute 2 (and at start-up) it checks today's brief. The
+  first run after 07:00 Bangkok (00:02 UTC, after the 07:00 options snapshot) writes
+  it; later runs only rewrite it if it was written early or while Ollama was off.
 News and enrichment also run at start-up; options too, unless the last
 snapshot is under 55 minutes old.
 """
@@ -15,6 +18,7 @@ from datetime import datetime, timezone
 
 from apscheduler.schedulers.blocking import BlockingScheduler
 
+from chronodesk_backend.brief.store import ensure_brief
 from chronodesk_backend.collectors.deribit import collect_options, minutes_since_last_snapshot
 from chronodesk_backend.collectors.news import collect_news
 from chronodesk_backend.config import ENRICH_INTERVAL_MINUTES, NEWS_INTERVAL_MINUTES
@@ -74,8 +78,15 @@ def main() -> None:
         max_instances=1,
         next_run_time=datetime.now(timezone.utc),
     )
+    # Feature 4: daily brief. Hourly check, cheap unless a brief is due; max_instances=1
+    # so a slow brief is never started twice.
+    sched.add_job(
+        _safe(ensure_brief), "cron", minute=2, id="brief", name="brief", coalesce=True,
+        max_instances=1, misfire_grace_time=1800, next_run_time=datetime.now(timezone.utc),
+    )
     log.info(
-        "collectors running: news every %d min, enrich every %d min, options hourly, retention 03:30 UTC",
+        "collectors running: news every %d min, enrich every %d min, options hourly, retention 03:30 UTC, "
+        "brief after 07:00 Bangkok",
         NEWS_INTERVAL_MINUTES,
         ENRICH_INTERVAL_MINUTES,
     )

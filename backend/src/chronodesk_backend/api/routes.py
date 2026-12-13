@@ -8,7 +8,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from chronodesk_backend.db import articles, engine, options_snapshots
-from chronodesk_backend.options import analytics
+from chronodesk_backend.options import analytics, snapshot
+from chronodesk_backend.options.snapshot import summarize_expiry
 
 router = APIRouter()
 
@@ -158,77 +159,14 @@ def news_coins(hours: int = Query(24, ge=1, le=24 * 30), limit: int = Query(12, 
         return [dict(r._mapping) for r in conn.execute(q)]
 
 
-_OPTION_COLUMNS = (
-    options_snapshots.c.expiry,
-    options_snapshots.c.strike,
-    options_snapshots.c.option_type,
-    options_snapshots.c.open_interest,
-    options_snapshots.c.volume,
-    options_snapshots.c.mark_iv,
-    options_snapshots.c.underlying_price,
-)
-
-
 def _latest_snapshot(conn) -> datetime | None:
-    return conn.scalar(select(func.max(options_snapshots.c.snapshot_at)))
+    return snapshot.snapshot_at_or_before(conn)
 
 
-def _baseline(conn, latest: datetime) -> datetime | None:
-    """The snapshot to compare with: ~24h before `latest` (see analytics.pick_baseline).
-
-    Reads only the last ~26 hours of snapshot times plus the very first one.
-    """
-    s = options_snapshots.c
-    times = list(
-        conn.scalars(
-            select(func.distinct(s.snapshot_at)).where(s.snapshot_at >= latest - timedelta(hours=26))
-        )
-    )
-    times.append(conn.scalar(select(func.min(s.snapshot_at))))
-    return analytics.pick_baseline(times, latest)
-
-
-def _option_rows(conn, at: datetime, expiry: date | None = None) -> list[dict]:
-    """Every contract (or one expiry's contracts) in the snapshot taken at `at`."""
-    s = options_snapshots.c
-    q = select(*_OPTION_COLUMNS).where(s.snapshot_at == at)
-    if expiry is not None:
-        q = q.where(s.expiry == expiry)
-    return [dict(r._mapping) for r in conn.execute(q)]
-
-
-def _by_expiry(rows: list[dict]) -> dict[date, list[dict]]:
-    out: dict[date, list[dict]] = {}
-    for r in rows:
-        out.setdefault(r["expiry"], []).append(r)
-    return dict(sorted(out.items()))
-
-
-def summarize_expiry(expiry: date, rows: list[dict], at: datetime) -> dict:
-    """Headline numbers for one expiry from its rows in one snapshot."""
-    underlying = sum(r["underlying_price"] or 0 for r in rows) / len(rows)
-    table = analytics.strike_table(rows)
-    call_oi = sum(k["call_oi"] for k in table)
-    put_oi = sum(k["put_oi"] for k in table)
-    return {
-        "expiry": expiry,
-        "days_to_expiry": round(analytics.days_to_expiry(expiry, at), 2),
-        "underlying_price": round(underlying, 2),
-        "call_oi": round(call_oi, 1),
-        "put_oi": round(put_oi, 1),
-        "put_call_ratio": analytics.put_call_ratio(put_oi, call_oi),
-        "oi_usd": round((call_oi + put_oi) * underlying),
-        "call_volume": round(sum(k["call_volume"] for k in table), 1),
-        "put_volume": round(sum(k["put_volume"] for k in table), 1),
-        "max_pain": analytics.max_pain(table),
-        "atm_iv": analytics.atm_iv(analytics.smile(rows, underlying), underlying),
-    }
-
-
-def _oi_totals(rows: list[dict]) -> tuple[float, float]:
-    call = sum(r["open_interest"] or 0 for r in rows if r["option_type"] == "C")
-    put = sum(r["open_interest"] or 0 for r in rows if r["option_type"] == "P")
-    return call, put
+_OPTION_COLUMNS = snapshot.OPTION_COLUMNS
+_baseline = snapshot.baseline
+_option_rows = snapshot.option_rows
+_by_expiry = snapshot.by_expiry
 
 
 @router.get("/options/expiries")
@@ -255,31 +193,14 @@ def option_summary() -> dict:
                 func.min(options_snapshots.c.snapshot_at),
             )
         ).one()
-        rows = _option_rows(conn, latest)
-        baseline = _baseline(conn, latest)
-        base_rows = _option_rows(conn, baseline) if baseline else []
-
-    expiries = [summarize_expiry(e, rs, latest) for e, rs in _by_expiry(rows).items()]
-    call_oi, put_oi = _oi_totals(rows)
-    call_vol = sum(e["call_volume"] for e in expiries)
-    put_vol = sum(e["put_volume"] for e in expiries)
-    base_call, base_put = _oi_totals(base_rows)
+        market = snapshot.market_summary(conn, latest)
+    keep = ("snapshot_at", "spot", "call_oi", "put_oi", "put_call_ratio", "oi_usd", "call_volume",
+            "put_volume", "volume_put_call_ratio", "baseline_at", "call_oi_change", "put_oi_change")  # fmt: skip
     return {
-        "snapshot_at": latest,
-        "spot": expiries[0]["underlying_price"],  # nearest expiry tracks the index closely
-        "call_oi": round(call_oi, 1),
-        "put_oi": round(put_oi, 1),
-        "put_call_ratio": analytics.put_call_ratio(put_oi, call_oi),
-        "oi_usd": sum(e["oi_usd"] for e in expiries),
-        "call_volume": round(call_vol, 1),
-        "put_volume": round(put_vol, 1),
-        "volume_put_call_ratio": analytics.put_call_ratio(put_vol, call_vol),
-        "baseline_at": baseline,
-        "call_oi_change": round(call_oi - base_call, 1) if baseline else None,
-        "put_oi_change": round(put_oi - base_put, 1) if baseline else None,
+        **{k: market[k] for k in keep},
         "snapshots": n_snapshots,
         "first_snapshot_at": first,
-        "contracts": len(rows),
+        "contracts": market["contracts"],
     }
 
 
@@ -412,3 +333,58 @@ def graph_stats() -> dict:
     if not neo4j_available():
         raise HTTPException(503, "The knowledge graph (Neo4j) is not running.")
     return stats_()
+
+
+# --- Feature 4: Brief -----------------------------------------------------------
+
+
+@router.get("/brief/latest")
+def brief_latest() -> dict:
+    """The newest market brief."""
+    from chronodesk_backend.brief.store import latest
+
+    brief = latest()
+    if brief is None:
+        raise HTTPException(404, "no brief yet")
+    return brief
+
+
+@router.get("/brief/{day}")
+def brief_by_date(day: date) -> dict:
+    """The brief of one Bangkok day (YYYY-MM-DD)."""
+    from chronodesk_backend.brief.store import get
+
+    brief = get(day)
+    if brief is None:
+        raise HTTPException(404, f"no brief for {day}")
+    return brief
+
+
+@router.get("/briefs")
+def briefs_list(limit: int = Query(30, ge=1, le=366)) -> list[dict]:
+    """Archive: date, status and headline of past briefs, newest first."""
+    from chronodesk_backend.brief.store import list_briefs
+
+    return list_briefs(limit)
+
+
+class BriefRequest(BaseModel):
+    day: date | None = Field(None, description="Bangkok day (YYYY-MM-DD); default today")
+    force: bool = Field(True, description="Rewrite even if that day is already complete")
+
+
+@router.post("/brief/generate")
+def brief_generate(req: BriefRequest) -> dict:
+    """Write a brief now (takes about a minute with the local models). Works without
+    Ollama too, with plain template text."""
+    from chronodesk_backend.brief.select import brief_day
+    from chronodesk_backend.brief.store import BriefBusy, generate, get
+
+    day = req.day or brief_day(datetime.now(timezone.utc))
+    if day > brief_day(datetime.now(timezone.utc)):
+        raise HTTPException(422, "date is in the future")
+    try:
+        brief = generate(day, force=req.force)
+    except BriefBusy as e:
+        raise HTTPException(409, str(e)) from e
+    return brief or get(day)

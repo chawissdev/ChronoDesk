@@ -34,7 +34,8 @@ ChronoDesk/
 │  └─ src/chronodesk_backend/
 │     ├─ enrich/      # tag, translate, cluster, entities.py (names + dated facts)
 │     ├─ graph/       # Neo4j store + sync from Postgres
-│     └─ agents/      # timeparse, retrieve, ask (LangGraph), evaluate
+│     ├─ brief/       # gather, select (story score), numbers (number check), store
+│     └─ agents/      # timeparse, retrieve, ask + brief (LangGraph), evaluate
 ├─ eval/              # questions.csv (30 time-scoped questions) + results.md
 ├─ docker-compose.yml # Postgres + Neo4j + collector + backup
 ├─ ops/backup.sh      # daily pg_dump, newest 7 kept in ./backups/
@@ -61,6 +62,7 @@ The `collector` service runs all the time while Docker is up:
 | Options | Deribit `get_book_summary_by_currency` (all BTC options) | every hour at :00 UTC |
 | Enrich | local LLM via Ollama: tag, extract names + facts, translate, group duplicates, sync to Neo4j | every 5 min (`ENRICH_INTERVAL_MINUTES`) |
 | Retention | thin old options snapshots (see below) | daily 03:30 UTC |
+| Brief | LangGraph market brief of the last 24 h (see Feature 4) | checks hourly at :02, writes after 07:00 Bangkok (00:00 UTC) |
 
 Deribit's free API only gives the current state, so these hourly snapshots are the history.
 All times are stored in UTC. Logs: `docker compose logs -f collector`.
@@ -184,6 +186,33 @@ flowchart LR
 
 The time window is parsed correctly for 30/30 questions. The time filter does most of the work; the graph adds story grouping, cut-off of weak results and dated facts for the answer. Answer quality with RAGAS is next. Full table: `eval/results.md`.
 
+### Feature 4 · Brief (LangGraph)
+
+Every morning the collector writes a one-minute brief of the 24 hours before 07:00 Bangkok time (00:00 UTC): the main theme, 2 to 4 cited sentences, the options picture and the top stories, in English and Thai.
+
+```mermaid
+flowchart LR
+  G[gather<br/>stories in the window<br/>options snapshot + baseline] --> S[select<br/>top 5 by a fixed score<br/>+ dated facts from Neo4j]
+  S -->|stories| W[write<br/>qwen3.5:9b<br/>headline + overview with n]
+  S -->|none| NN[no_news<br/>fixed text]
+  W -->|Ollama off| T0[template<br/>top headlines, status no_ai]
+  W --> C[check<br/>citations, advice,<br/>every number vs our data]
+  C --> TR[translate<br/>Typhoon, keep numbers]
+  T0 --> SV
+  TR --> SV[(briefs table<br/>one row per day)]
+  NN --> SV
+  SV --> UI["/brief page<br/>EN / TH + archive"]
+```
+
+- **Window**: day D covers [D-1 07:00, D 07:00) Bangkok. Written before 07:00 (by hand), it stops at "now" and is marked early (`complete = false`); the collector rewrites it after 07:00.
+- **Top stories**: a fixed formula, not the LLM: more publishers, weightier event types (hack, regulation, ETF, macro), BTC/ETH, a clear mood, numbers in the summary, recency; at most 2 per event type. The model sees only titles and our own AI summaries, never publisher text.
+- **Number check** (`brief/numbers.py`): every number the model writes ("$46.7K", "5%", "$5.2 million", "1.2 พันล้าน") is parsed and must match a number in the stories it cites, in the options data or in the article counts. Rounding is allowed to the precision written ("$47K" matches 46,700; "$46,800" does not). A sentence with an unknown number, a missing story number or buy/sell wording is dropped; a failed headline is replaced by the top story's title. The Thai text must keep the same numbers and no half-Thai, half-English words, otherwise the English line is shown. Results are stored with the brief and shown on the page ("6/6 numbers matched our data").
+- **Options numbers** on the page come from the snapshot itself (price, put/call ratio, OI change vs. the oldest snapshot within ~24 h, max pain and ATM IV of the nearest and the largest expiry), not from the model's text.
+- **When something is missing**: Ollama off → status `no_ai` with the top headlines (Thai titles from Feature 1), rewritten automatically when Ollama is back; no stories → `no_news`; no options snapshot in the window → the card says so; Neo4j off → no facts.
+- **Schedule**: the collector checks every hour at :02 UTC and writes today's brief once 07:00 Bangkok has passed, if it is missing, early or written without AI (at most 6 automatic tries a day). Writing one takes about 35–65 s on an 8 GB GPU (most of it is the Thai translation).
+- **By hand**: `cd backend && uv run chronodesk-brief [--date YYYY-MM-DD] [--force]`, or `POST /api/brief/generate`. Running a day again replaces its row; briefs are kept forever.
+- The brief is information, not trading advice; each one carries a short disclaimer.
+
 ### API
 
 | Endpoint | Returns |
@@ -197,6 +226,10 @@ The time window is parsed correctly for 30/30 questions. The time filter does mo
 | `GET /api/options/history?expiry=YYYY-MM-DD&days=7` | one point per snapshot: price, OI, put/call ratio (with an expiry: also max pain and ATM IV) |
 | `POST /api/ask` `{question, lang: "en"\|"th", mode: "graph"\|"time"\|"vanilla", time_from?, time_to?}` | answer with `[n]` citations, the time window used, sources (title, link, source, date, also on), dated facts, related names, timings; 503 if Ollama or Neo4j is off |
 | `GET /api/graph/stats` | node and edge counts in Neo4j and the article time range |
+| `GET /api/brief/latest` | newest brief: headline and overview (EN + TH), top stories, options numbers, dated facts, check results, disclaimer; 404 if none yet |
+| `GET /api/brief/{YYYY-MM-DD}` | the brief of one Bangkok day; 404 if that day has none |
+| `GET /api/briefs?limit=30` | archive, newest first: date, status, headline (EN + TH), story count |
+| `POST /api/brief/generate` `{day?, force?}` | write (or rewrite) one day's brief now and return it; 422 for a future day, 409 if a brief is being written |
 
 ## Status
 
@@ -207,6 +240,6 @@ The time window is parsed correctly for 30/30 questions. The time filter does mo
 - [x] Feature 3 · Ask: Neo4j graph with time on edges, names and dated facts, time-window search, LangGraph agent with citations, `/ask` page (EN/TH)
 - [x] Evaluation, retrieval: plain RAG vs. RAG + time filter vs. temporal GraphRAG on 30 questions (hit@1 0.83 → 1.00, results in window 44% → 100%)
 - [ ] Evaluation, answers: RAGAS (faithfulness, answer relevance)
-- [ ] Feature 4 · Brief
+- [x] Feature 4 · Brief: LangGraph workflow with a number check, one brief per day in Postgres, collector job after 07:00 (UTC+7), `/brief` page with archive (EN/TH)
 
 > Research tool, not investment advice.

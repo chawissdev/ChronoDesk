@@ -54,3 +54,11 @@ NEO4J_PASSWORD = os.environ.get("NEO4J_PASSWORD", "")
 # --- Ask (Feature 3) ---
 ASK_TOP_K = int(os.environ.get("ASK_TOP_K", "6"))  # articles given to the model
 ASK_DEFAULT_DAYS = int(os.environ.get("ASK_DEFAULT_DAYS", "7"))  # when the question names no time
+
+# --- Brief (Feature 4) ---
+# One market brief per day, written at BRIEF_HOUR_BKK (Asia/Bangkok) about the 24 hours
+# before it. The collector runs it a couple of minutes after the hour, once the
+# hourly options snapshot is saved.
+BRIEF_HOUR_BKK = int(os.environ.get("BRIEF_HOUR_BKK", "7"))
+BRIEF_TOP_STORIES = int(os.environ.get("BRIEF_TOP_STORIES", "5"))
+BRIEF_MAX_FACTS = int(os.environ.get("BRIEF_MAX_FACTS", "6"))

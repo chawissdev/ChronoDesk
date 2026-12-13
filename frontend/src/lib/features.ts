@@ -34,7 +34,8 @@ export const features: Feature[] = [
   {
     name: "Brief",
     href: "/brief",
-    summary: "An automatic one-minute market brief every morning at 07:00.",
+    summary:
+      "A one-minute market brief every morning at 07:00 (UTC+7), written by a LangGraph agent with every number checked against our data.",
     weeks: "Week 9",
     accent: "from-green-600 to-emerald-400",
   },
