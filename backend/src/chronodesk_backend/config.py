@@ -17,3 +17,11 @@ DATABASE_URL = os.environ.get(
 USER_AGENT = "ChronoDesk/0.1 (+https://github.com/chawissdev/ChronoDesk)"
 
 NEWS_INTERVAL_MINUTES = int(os.environ.get("NEWS_INTERVAL_MINUTES", "20"))
+
+# --- LLM (Ollama) ---
+# Local Ollama by default. For Ollama Cloud set OLLAMA_BASE_URL=https://ollama.com
+# and OLLAMA_API_KEY (needs a paid plan or credits).
+OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434")
+OLLAMA_API_KEY = os.environ.get("OLLAMA_API_KEY") or None
+LLM_MODEL = os.environ.get("LLM_MODEL", "qwen3.5:9b")
+EMBED_MODEL = os.environ.get("EMBED_MODEL", "qwen3-embedding:0.6b")

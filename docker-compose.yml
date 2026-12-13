@@ -39,6 +39,12 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-chronodesk}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-chronodesk}
       NEWS_INTERVAL_MINUTES: ${NEWS_INTERVAL_MINUTES:-20}
+      # Ollama runs on the host (not in Docker) so it can use the GPU.
+      OLLAMA_BASE_URL: http://host.docker.internal:11434
+      LLM_MODEL: ${LLM_MODEL:-qwen3.5:9b}
+      EMBED_MODEL: ${EMBED_MODEL:-qwen3-embedding:0.6b}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       postgres:
         condition: service_healthy
