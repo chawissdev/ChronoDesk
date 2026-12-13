@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import { Suspense } from "react";
 import Nav from "@/components/Nav";
+import NavLang, { NavLangFallback } from "@/components/NavLang";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -26,7 +28,11 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col">
-        <Nav />
+        <Nav>
+          <Suspense fallback={<NavLangFallback />}>
+            <NavLang />
+          </Suspense>
+        </Nav>
         <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-10">
           {children}
         </main>

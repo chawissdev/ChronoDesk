@@ -19,7 +19,7 @@ export const features: Feature[] = [
     name: "Options",
     href: "/options",
     summary:
-      "BTC options open interest and volume by strike, put/call ratio and max pain.",
+      "BTC options on Deribit: open interest by strike, put/call ratio, max pain and implied volatility.",
     weeks: "Weeks 3-4",
     accent: "from-orange-600 to-amber-400",
   },

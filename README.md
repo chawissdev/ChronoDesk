@@ -7,7 +7,7 @@ Trading research is scattered across many sites. ChronoDesk puts it in one place
 | Feature | What it does | AI |
 |---|---|---|
 | **News** | Crypto news from many sources, summarized, tagged and de-duplicated | LangChain |
-| **Options** | BTC open interest and volume by strike, put/call ratio, max pain (Deribit) | — |
+| **Options** | BTC open interest by strike, put/call ratio, max pain, IV smile and term structure (Deribit) | — |
 | **Ask** | Chat about the news in any time window, with citations | Temporal GraphRAG + LangGraph |
 | **Brief** | Automatic market brief every morning at 07:00 (Asia/Bangkok) | LangGraph |
 
@@ -92,6 +92,23 @@ flowchart LR
 - Back-fill everything now instead of waiting for the job: `cd backend && uv run chronodesk-enrich`.
 - Tests: `cd backend && uv run pytest`.
 
+### Feature 2 · BTC options desk
+
+```mermaid
+flowchart LR
+  D[Deribit<br/>hourly snapshot] --> PG[(options_snapshots)]
+  PG --> A[analytics.py<br/>max pain · P/C · IV smile · ATM IV · ΔOI]
+  A --> API["/api/options/*"] --> UI["/options page<br/>SVG charts, EN / TH"]
+```
+
+- **Open interest by strike**: calls above the line, puts below, with lines for the price and max pain. "Near price" shows ±30% of the price, stretched to include max pain.
+- **Max pain**: the settlement price at which option buyers are paid the least: for each strike price P, sum `call OI × max(P − K, 0) + put OI × max(K − P, 0)` over all strikes K and take the lowest. Cross-checked against a separate SQL calculation.
+- **Put/call ratio**: put OI ÷ call OI, for the whole market and per expiry, plus a 24h-volume version.
+- **IV smile and term structure**: mark IV per strike (out-of-the-money side), and IV at the current price per expiry (straight-line interpolation between the two nearest strikes).
+- **OI change**: compared with the newest snapshot at least 24 hours old (or the oldest one while history is shorter).
+- All maths is plain functions in `backend/src/chronodesk_backend/options/analytics.py` with unit tests; the charts are server-rendered SVG, so the page ships no chart library.
+- Max pain and put/call ratio describe positioning. They are not trading signals.
+
 ### API
 
 | Endpoint | Returns |
@@ -99,14 +116,16 @@ flowchart LR
 | `GET /api/stats` | article count per source, tagged and translated counts, snapshot count and range |
 | `GET /api/news?hours=24&coin=BTC&sentiment=bullish&event_type=etf&source=Decrypt&limit=50` | stories (duplicates grouped), newest first, with Thai fields |
 | `GET /api/news/coins?hours=24` | most mentioned coins in the time range |
-| `GET /api/options/expiries` | call/put open interest and put/call ratio per expiry (latest snapshot) |
-| `GET /api/options/strikes?expiry=YYYY-MM-DD` | open interest and volume per strike |
+| `GET /api/options/summary` | whole market, latest snapshot: price, OI (BTC and USD), put/call ratios, OI change vs ~24 h ago |
+| `GET /api/options/expiries` | per expiry: days left, OI, put/call ratio, max pain, ATM IV |
+| `GET /api/options/strikes?expiry=YYYY-MM-DD` | one expiry: OI, volume, IV, OI change and buyer payout per strike, plus max pain |
+| `GET /api/options/history?expiry=YYYY-MM-DD&days=7` | one point per snapshot: price, OI, put/call ratio (with an expiry: also max pain and ATM IV) |
 
 ## Status
 
 - [x] Week 1: collectors for news and options snapshots
 - [x] Feature 1 · News: tagging, Thai translation, duplicate grouping, `/news` page with filters and EN/TH switch
-- [ ] Feature 2 · Options
+- [x] Feature 2 · Options: max pain, put/call ratio, IV smile and term structure, OI change, `/options` page with charts (EN/TH switch now in the top bar on every page)
 - [ ] Feature 3 · Ask
 - [ ] Feature 4 · Brief
 - [ ] Evaluation: vanilla RAG vs. RAG + time filter vs. temporal GraphRAG (RAGAS)

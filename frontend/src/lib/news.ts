@@ -1,3 +1,4 @@
+import { connection } from "next/server";
 import { apiGet } from "@/lib/api";
 
 export type Sentiment = "bullish" | "bearish" | "neutral";
@@ -66,9 +67,10 @@ export function newsHref(current: NewsFilters, change: Partial<NewsFilters>): st
   return qs ? `/news?${qs}` : "/news";
 }
 
-// "Now" for the "5m ago" labels. Server components render once per request
-// (the news feed already reads cookies and search params), so this is stable.
-export function requestTime(): number {
+// "Now" for the "5m ago" labels. Waiting for the request first tells Next.js
+// this value belongs to the request, never to a prerendered shell.
+export async function requestTime(): Promise<number> {
+  await connection();
   return Date.now();
 }
 

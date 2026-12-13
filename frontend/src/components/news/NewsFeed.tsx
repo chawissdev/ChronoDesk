@@ -1,4 +1,3 @@
-import LangToggle from "@/components/LangToggle";
 import NewsCard from "@/components/news/NewsCard";
 import NewsFilters from "@/components/news/NewsFilters";
 import { dict } from "@/lib/i18n";
@@ -20,14 +19,11 @@ export default async function NewsFeed({
     fetchStories(filters).catch(() => null),
     fetchCoins(filters.hours).catch(() => []),
   ]);
-  const now = requestTime();
+  const now = await requestTime();
 
   return (
     <div className="space-y-5">
-      <div className="flex items-start justify-between gap-4">
-        <NewsFilters filters={filters} coins={coins} lang={lang} />
-        <LangToggle lang={lang} />
-      </div>
+      <NewsFilters filters={filters} coins={coins} lang={lang} />
 
       {stories === null ? (
         <div className="rounded-xl border border-rose-400/30 bg-rose-500/5 p-6 text-sm">

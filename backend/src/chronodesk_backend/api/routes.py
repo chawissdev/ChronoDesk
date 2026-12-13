@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import func, select
 
 from chronodesk_backend.db import articles, engine, options_snapshots
+from chronodesk_backend.options import analytics
 
 router = APIRouter()
 
@@ -156,63 +157,214 @@ def news_coins(hours: int = Query(24, ge=1, le=24 * 30), limit: int = Query(12, 
         return [dict(r._mapping) for r in conn.execute(q)]
 
 
-def _latest_snapshot(conn):
+_OPTION_COLUMNS = (
+    options_snapshots.c.expiry,
+    options_snapshots.c.strike,
+    options_snapshots.c.option_type,
+    options_snapshots.c.open_interest,
+    options_snapshots.c.volume,
+    options_snapshots.c.mark_iv,
+    options_snapshots.c.underlying_price,
+)
+
+
+def _latest_snapshot(conn) -> datetime | None:
     return conn.scalar(select(func.max(options_snapshots.c.snapshot_at)))
+
+
+def _baseline(conn, latest: datetime) -> datetime | None:
+    """The snapshot to compare with: ~24h before `latest` (see analytics.pick_baseline).
+
+    Reads only the last ~26 hours of snapshot times plus the very first one.
+    """
+    s = options_snapshots.c
+    times = list(
+        conn.scalars(
+            select(func.distinct(s.snapshot_at)).where(s.snapshot_at >= latest - timedelta(hours=26))
+        )
+    )
+    times.append(conn.scalar(select(func.min(s.snapshot_at))))
+    return analytics.pick_baseline(times, latest)
+
+
+def _option_rows(conn, at: datetime, expiry: date | None = None) -> list[dict]:
+    """Every contract (or one expiry's contracts) in the snapshot taken at `at`."""
+    s = options_snapshots.c
+    q = select(*_OPTION_COLUMNS).where(s.snapshot_at == at)
+    if expiry is not None:
+        q = q.where(s.expiry == expiry)
+    return [dict(r._mapping) for r in conn.execute(q)]
+
+
+def _by_expiry(rows: list[dict]) -> dict[date, list[dict]]:
+    out: dict[date, list[dict]] = {}
+    for r in rows:
+        out.setdefault(r["expiry"], []).append(r)
+    return dict(sorted(out.items()))
+
+
+def summarize_expiry(expiry: date, rows: list[dict], at: datetime) -> dict:
+    """Headline numbers for one expiry from its rows in one snapshot."""
+    underlying = sum(r["underlying_price"] or 0 for r in rows) / len(rows)
+    table = analytics.strike_table(rows)
+    call_oi = sum(k["call_oi"] for k in table)
+    put_oi = sum(k["put_oi"] for k in table)
+    return {
+        "expiry": expiry,
+        "days_to_expiry": round(analytics.days_to_expiry(expiry, at), 2),
+        "underlying_price": round(underlying, 2),
+        "call_oi": round(call_oi, 1),
+        "put_oi": round(put_oi, 1),
+        "put_call_ratio": analytics.put_call_ratio(put_oi, call_oi),
+        "oi_usd": round((call_oi + put_oi) * underlying),
+        "call_volume": round(sum(k["call_volume"] for k in table), 1),
+        "put_volume": round(sum(k["put_volume"] for k in table), 1),
+        "max_pain": analytics.max_pain(table),
+        "atm_iv": analytics.atm_iv(analytics.smile(rows, underlying), underlying),
+    }
+
+
+def _oi_totals(rows: list[dict]) -> tuple[float, float]:
+    call = sum(r["open_interest"] or 0 for r in rows if r["option_type"] == "C")
+    put = sum(r["open_interest"] or 0 for r in rows if r["option_type"] == "P")
+    return call, put
 
 
 @router.get("/options/expiries")
 def option_expiries() -> list[dict]:
-    """Expiries in the latest snapshot with total OI and put/call ratio."""
-    s = options_snapshots.c
+    """Every expiry in the latest snapshot: OI, put/call ratio, max pain, ATM IV."""
     with engine.connect() as conn:
         latest = _latest_snapshot(conn)
         if latest is None:
             return []
-        call_oi = func.sum(s.open_interest).filter(s.option_type == "C")
-        put_oi = func.sum(s.open_interest).filter(s.option_type == "P")
-        rows = conn.execute(
-            select(s.expiry, call_oi.label("call_oi"), put_oi.label("put_oi"))
-            .where(s.snapshot_at == latest)
-            .group_by(s.expiry)
-            .order_by(s.expiry)
-        ).all()
-    return [
-        {
-            "expiry": r.expiry,
-            "call_oi": r.call_oi or 0,
-            "put_oi": r.put_oi or 0,
-            "put_call_ratio": round((r.put_oi or 0) / r.call_oi, 3) if r.call_oi else None,
-        }
-        for r in rows
-    ]
+        rows = _option_rows(conn, latest)
+    return [summarize_expiry(e, rs, latest) for e, rs in _by_expiry(rows).items()]
 
 
-@router.get("/options/strikes")
-def option_strikes(expiry: date) -> dict:
-    """OI and volume by strike (Call vs Put) for one expiry, latest snapshot."""
-    s = options_snapshots.c
+@router.get("/options/summary")
+def option_summary() -> dict:
+    """Whole-market numbers for the latest snapshot, and the change since ~24h ago."""
     with engine.connect() as conn:
         latest = _latest_snapshot(conn)
         if latest is None:
             raise HTTPException(404, "no snapshots yet")
-        rows = conn.execute(
-            select(s.strike, s.option_type, s.open_interest, s.volume, s.underlying_price)
-            .where(s.snapshot_at == latest, s.expiry == expiry)
-            .order_by(s.strike)
-        ).all()
-    if not rows:
-        raise HTTPException(404, f"no contracts for expiry {expiry}")
+        n_snapshots, first = conn.execute(
+            select(
+                func.count(func.distinct(options_snapshots.c.snapshot_at)),
+                func.min(options_snapshots.c.snapshot_at),
+            )
+        ).one()
+        rows = _option_rows(conn, latest)
+        baseline = _baseline(conn, latest)
+        base_rows = _option_rows(conn, baseline) if baseline else []
 
-    strikes: dict[float, dict] = {}
-    for r in rows:
-        k = strikes.setdefault(r.strike, {"strike": r.strike, "call_oi": 0, "put_oi": 0, "call_volume": 0, "put_volume": 0})
-        side = "call" if r.option_type == "C" else "put"
-        k[f"{side}_oi"] = r.open_interest or 0
-        k[f"{side}_volume"] = r.volume or 0
-
+    expiries = [summarize_expiry(e, rs, latest) for e, rs in _by_expiry(rows).items()]
+    call_oi, put_oi = _oi_totals(rows)
+    call_vol = sum(e["call_volume"] for e in expiries)
+    put_vol = sum(e["put_volume"] for e in expiries)
+    base_call, base_put = _oi_totals(base_rows)
     return {
         "snapshot_at": latest,
-        "expiry": expiry,
-        "underlying_price": rows[0].underlying_price,
-        "strikes": list(strikes.values()),
+        "spot": expiries[0]["underlying_price"],  # nearest expiry tracks the index closely
+        "call_oi": round(call_oi, 1),
+        "put_oi": round(put_oi, 1),
+        "put_call_ratio": analytics.put_call_ratio(put_oi, call_oi),
+        "oi_usd": sum(e["oi_usd"] for e in expiries),
+        "call_volume": round(call_vol, 1),
+        "put_volume": round(put_vol, 1),
+        "volume_put_call_ratio": analytics.put_call_ratio(put_vol, call_vol),
+        "baseline_at": baseline,
+        "call_oi_change": round(call_oi - base_call, 1) if baseline else None,
+        "put_oi_change": round(put_oi - base_put, 1) if baseline else None,
+        "snapshots": n_snapshots,
+        "first_snapshot_at": first,
+        "contracts": len(rows),
     }
+
+
+@router.get("/options/strikes")
+def option_strikes(expiry: date) -> dict:
+    """One expiry, latest snapshot: OI, volume, IV and OI change by strike, plus max pain."""
+    with engine.connect() as conn:
+        latest = _latest_snapshot(conn)
+        if latest is None:
+            raise HTTPException(404, "no snapshots yet")
+        rows = _option_rows(conn, latest, expiry)
+        if not rows:
+            raise HTTPException(404, f"no contracts for expiry {expiry}")
+        baseline = _baseline(conn, latest)
+        base_rows = _option_rows(conn, baseline, expiry) if baseline else []
+
+    head = summarize_expiry(expiry, rows, latest)
+    underlying = head["underlying_price"]
+    table = analytics.strike_table(rows)
+    before = {k["strike"]: k for k in analytics.strike_table(base_rows)}
+    iv = {p["strike"]: p for p in analytics.smile(rows, underlying)}
+    pain = {p["strike"]: p["payout_usd"] for p in analytics.pain_curve(table)}
+    for k in table:
+        old = before.get(k["strike"])
+        k["call_oi_change"] = round(k["call_oi"] - old["call_oi"], 1) if old else None
+        k["put_oi_change"] = round(k["put_oi"] - old["put_oi"], 1) if old else None
+        smile_point = iv.get(k["strike"], {})
+        k["call_iv"] = smile_point.get("call_iv")
+        k["put_iv"] = smile_point.get("put_iv")
+        k["iv"] = smile_point.get("iv")
+        k["payout_usd"] = round(pain[k["strike"]])
+
+    return {"snapshot_at": latest, "baseline_at": baseline, **head, "strikes": table}
+
+
+@router.get("/options/history")
+def option_history(
+    expiry: date | None = Query(None, description="One expiry; leave out for all expiries"),
+    days: int = Query(7, ge=1, le=90),
+) -> list[dict]:
+    """One point per snapshot: OI, put/call ratio and price (and max pain, ATM IV per expiry)."""
+    s = options_snapshots.c
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+
+    if expiry is not None:  # ~100 contracts per snapshot: compute in Python
+        q = select(s.snapshot_at, *_OPTION_COLUMNS).where(s.snapshot_at >= since, s.expiry == expiry)
+        with engine.connect() as conn:
+            rows = [dict(r._mapping) for r in conn.execute(q)]
+        snaps: dict[datetime, list[dict]] = {}
+        for r in rows:
+            snaps.setdefault(r["snapshot_at"], []).append(r)
+        points = []
+        for at, rs in sorted(snaps.items()):
+            head = summarize_expiry(expiry, rs, at)
+            points.append(
+                {
+                    "snapshot_at": at,
+                    "price": head["underlying_price"],
+                    **{f: head[f] for f in ("call_oi", "put_oi", "put_call_ratio", "max_pain", "atm_iv")},
+                }
+            )
+        return points
+
+    # All expiries: ~1,000 contracts per snapshot, so let Postgres add them up.
+    q = (
+        select(
+            s.snapshot_at,
+            s.expiry,
+            func.coalesce(func.sum(s.open_interest).filter(s.option_type == "C"), 0).label("call_oi"),
+            func.coalesce(func.sum(s.open_interest).filter(s.option_type == "P"), 0).label("put_oi"),
+            func.avg(s.underlying_price).label("price"),
+        )
+        .where(s.snapshot_at >= since)
+        .group_by(s.snapshot_at, s.expiry)
+        .order_by(s.snapshot_at, s.expiry)
+    )
+    with engine.connect() as conn:
+        rows = conn.execute(q).all()
+    points: list[dict] = []
+    for r in rows:
+        if not points or points[-1]["snapshot_at"] != r.snapshot_at:
+            # first row of a snapshot is its nearest expiry: use its price as spot
+            points.append({"snapshot_at": r.snapshot_at, "price": round(r.price, 2), "call_oi": 0.0, "put_oi": 0.0})
+        points[-1]["call_oi"] += r.call_oi
+        points[-1]["put_oi"] += r.put_oi
+    for p in points:
+        p["put_call_ratio"] = analytics.put_call_ratio(p["put_oi"], p["call_oi"])
+        p["call_oi"], p["put_oi"] = round(p["call_oi"], 1), round(p["put_oi"], 1)
+    return points

@@ -2,9 +2,11 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import type { ReactNode } from "react";
 import { features } from "@/lib/features";
 
-export default function Nav() {
+// `children` is the language switch, rendered on the server by the layout.
+export default function Nav({ children }: { children?: ReactNode }) {
   const pathname = usePathname();
 
   return (
@@ -32,6 +34,7 @@ export default function Nav() {
             );
           })}
         </ul>
+        <div className="ml-auto">{children}</div>
       </nav>
     </header>
   );
