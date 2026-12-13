@@ -54,24 +54,58 @@ The `collector` service runs all the time while Docker is up:
 |---|---|---|
 | News | RSS: CoinDesk, Cointelegraph, The Block, Decrypt | every 20 min (`NEWS_INTERVAL_MINUTES`) |
 | Options | Deribit `get_book_summary_by_currency` (all BTC options) | every hour at :00 UTC |
+| Enrich | local LLM via Ollama: tag, translate, group duplicates | every 5 min (`ENRICH_INTERVAL_MINUTES`) |
 
 Deribit's free API only gives the current state, so these hourly snapshots are the history.
 All times are stored in UTC. Logs: `docker compose logs -f collector`.
 To run it outside Docker: `cd backend && uv run chronodesk-collect`.
 
+### Local AI (Ollama)
+
+All AI runs on your own machine through [Ollama](https://ollama.com) and LangChain, so it costs nothing per call.
+Ollama runs on the host (not in Docker) to use the GPU; the collector reaches it at `host.docker.internal:11434`.
+
+```bash
+ollama pull qwen3.5:9b                      # tagging and summaries (English)
+ollama pull qwen3-embedding:0.6b            # embeddings, Thai and English
+ollama pull scb10x/typhoon-translate1.5-4b  # English -> Thai translation
+cd backend && uv run python -m chronodesk_backend.llm   # quick check
+```
+
+If Ollama is off, the enrich job just waits; news and options collection keep running.
+
+### Feature 1 · News pipeline
+
+```mermaid
+flowchart LR
+  RSS[RSS articles] --> T[Tag<br/>qwen3.5:9b]
+  T --> TR[Translate to Thai<br/>Typhoon Translate]
+  TR --> E[Embed<br/>qwen3-embedding]
+  E --> D[Group same story<br/>cosine ≥ DEDUPE_THRESHOLD, ±48 h]
+  D --> API["/api/news"] --> UI["/news page (EN / TH)"]
+```
+
+- **Tag**: one structured LangChain call per article (`with_structured_output` + Pydantic) gives a two-sentence English summary in our own words, coin tickers, sentiment and event type. Names like "Bitcoin" are normalised to `BTC`.
+- **Translate**: title and summary are translated separately, then checked (Thai script share, length, no stray Cyrillic or CJK). A failed check retries, then falls back to `qwen3.5:9b`; if all fail the site shows English.
+- **Group**: articles about the same event from different sites share a `cluster_id`, so the page shows one card with "Also on …".
+- **Copyright**: the site shows only the headline, our own AI summary and links to the publishers, never the publisher's text.
+- Back-fill everything now instead of waiting for the job: `cd backend && uv run chronodesk-enrich`.
+- Tests: `cd backend && uv run pytest`.
+
 ### API
 
 | Endpoint | Returns |
 |---|---|
-| `GET /api/stats` | article count per source, snapshot count and range |
-| `GET /api/news?limit=50&source=Decrypt` | latest articles |
+| `GET /api/stats` | article count per source, tagged and translated counts, snapshot count and range |
+| `GET /api/news?hours=24&coin=BTC&sentiment=bullish&event_type=etf&source=Decrypt&limit=50` | stories (duplicates grouped), newest first, with Thai fields |
+| `GET /api/news/coins?hours=24` | most mentioned coins in the time range |
 | `GET /api/options/expiries` | call/put open interest and put/call ratio per expiry (latest snapshot) |
 | `GET /api/options/strikes?expiry=YYYY-MM-DD` | open interest and volume per strike |
 
 ## Status
 
 - [x] Week 1: collectors for news and options snapshots
-- [ ] Feature 1 · News
+- [x] Feature 1 · News: tagging, Thai translation, duplicate grouping, `/news` page with filters and EN/TH switch
 - [ ] Feature 2 · Options
 - [ ] Feature 3 · Ask
 - [ ] Feature 4 · Brief

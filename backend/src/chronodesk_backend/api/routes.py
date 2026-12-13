@@ -1,6 +1,7 @@
 """Read-only endpoints for the Next.js frontend."""
 
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import func, select
@@ -15,6 +16,13 @@ def stats() -> dict:
     """How much data has been collected so far."""
     with engine.connect() as conn:
         n_articles = conn.scalar(select(func.count()).select_from(articles))
+        n_tagged, n_translated, n_stories = conn.execute(
+            select(
+                func.count(articles.c.enriched_at),
+                func.count(articles.c.translated_at),
+                func.count(func.distinct(articles.c.cluster_id)),
+            )
+        ).one()
         by_source = conn.execute(
             select(articles.c.source, func.count()).group_by(articles.c.source)
         ).all()
@@ -25,24 +33,125 @@ def stats() -> dict:
     return {
         "articles": n_articles,
         "articles_by_source": {s: c for s, c in by_source},
+        "articles_tagged": n_tagged,
+        "articles_translated": n_translated,
+        "stories": n_stories,
         "options_snapshots": n_snapshots,
         "options_first": first,
         "options_last": last,
     }
 
 
+Sentiment = Literal["bullish", "bearish", "neutral"]
+
+# What the site may show: our own AI summary and a link, never the publisher's text.
+_NEWS_COLUMNS = (
+    articles.c.id,
+    articles.c.url,
+    articles.c.source,
+    articles.c.title,
+    articles.c.title_th,
+    articles.c.summary,
+    articles.c.summary_th,
+    articles.c.coins,
+    articles.c.sentiment,
+    articles.c.event_type,
+    articles.c.cluster_id,
+    articles.c.published_at,
+)
+_story_key = func.coalesce(articles.c.cluster_id, articles.c.id)
+
+
+def group_stories(rows: list[dict]) -> list[dict]:
+    """Turn article rows into story cards: one card per cluster, newest story first.
+
+    The lead article is the earliest one that has an AI summary (the first report).
+    """
+    clusters: dict[int, list[dict]] = {}
+    for r in rows:
+        clusters.setdefault(r["cluster_id"] or r["id"], []).append(r)
+
+    stories = []
+    for key, members in clusters.items():
+        members.sort(key=lambda m: m["published_at"])
+        lead = next((m for m in members if m["summary"]), members[0])
+        coins: list[str] = []
+        for m in members:
+            coins += [c for c in (m["coins"] or []) if c not in coins]
+        sources: dict[str, dict] = {}
+        for m in members:  # one link per publisher, earliest article
+            sources.setdefault(
+                m["source"],
+                {"source": m["source"], "url": m["url"], "published_at": m["published_at"]},
+            )
+        stories.append(
+            {
+                "id": key,
+                "title": lead["title"],
+                "title_th": lead["title_th"],
+                "summary": lead["summary"],
+                "summary_th": lead["summary_th"],
+                "url": lead["url"],
+                "coins": coins,
+                "sentiment": lead["sentiment"],
+                "event_type": lead["event_type"],
+                "published_at": members[0]["published_at"],
+                "updated_at": members[-1]["published_at"],
+                "sources": list(sources.values()),
+                "source_count": len(sources),
+                "article_count": len(members),
+            }
+        )
+    stories.sort(key=lambda s: s["published_at"], reverse=True)
+    return stories
+
+
 @router.get("/news")
-def news(limit: int = Query(50, le=200), source: str | None = None) -> list[dict]:
-    q = select(
-        articles.c.id,
-        articles.c.url,
-        articles.c.source,
-        articles.c.title,
-        articles.c.rss_summary,
-        articles.c.published_at,
-    ).order_by(articles.c.published_at.desc()).limit(limit)
+def news(
+    hours: int = Query(24, ge=1, le=24 * 30, description="Time window, counted back from now"),
+    coin: str | None = Query(None, description="Ticker, e.g. BTC"),
+    sentiment: Sentiment | None = None,
+    event_type: str | None = None,
+    source: str | None = None,
+    limit: int = Query(50, ge=1, le=200),
+) -> list[dict]:
+    """News stories (duplicate articles grouped) matching the filters, newest first."""
+    a = articles.c
+    since = datetime.now(timezone.utc) - timedelta(hours=hours)
+    match = select(_story_key.label("key"), func.max(a.published_at).label("latest")).where(
+        a.published_at >= since
+    )
+    if coin:
+        match = match.where(a.coins.contains([coin.upper()]))
+    if sentiment:
+        match = match.where(a.sentiment == sentiment)
+    if event_type:
+        match = match.where(a.event_type == event_type)
     if source:
-        q = q.where(articles.c.source == source)
+        match = match.where(a.source == source)
+    match = match.group_by(_story_key).order_by(func.max(a.published_at).desc()).limit(limit)
+
+    with engine.connect() as conn:
+        keys = [r.key for r in conn.execute(match)]
+        if not keys:
+            return []
+        rows = conn.execute(select(*_NEWS_COLUMNS).where(_story_key.in_(keys))).all()
+    return group_stories([dict(r._mapping) for r in rows])
+
+
+@router.get("/news/coins")
+def news_coins(hours: int = Query(24, ge=1, le=24 * 30), limit: int = Query(12, le=50)) -> list[dict]:
+    """Most-mentioned coins in the window, for the filter buttons."""
+    a = articles.c
+    since = datetime.now(timezone.utc) - timedelta(hours=hours)
+    coin = func.unnest(a.coins).label("coin")
+    sub = select(coin).where(a.published_at >= since).subquery()
+    q = (
+        select(sub.c.coin, func.count().label("count"))
+        .group_by(sub.c.coin)
+        .order_by(func.count().desc(), sub.c.coin)
+        .limit(limit)
+    )
     with engine.connect() as conn:
         return [dict(r._mapping) for r in conn.execute(q)]
 

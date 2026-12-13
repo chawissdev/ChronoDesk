@@ -1,19 +1,23 @@
 """Runs the collectors on a timer. Start with: uv run chronodesk-collect
 
 - News: every NEWS_INTERVAL_MINUTES (default 20)
+- Enrichment (tag, translate, cluster): every ENRICH_INTERVAL_MINUTES (default 5);
+  skipped quietly while Ollama is not running
 - BTC options: every hour at minute 0 (UTC)
-News also runs once at start-up; options too, unless the last snapshot
-is under 55 minutes old.
+News and enrichment also run at start-up; options too, unless the last
+snapshot is under 55 minutes old.
 """
 
 import logging
+from datetime import datetime, timezone
 
 from apscheduler.schedulers.blocking import BlockingScheduler
 
 from chronodesk_backend.collectors.deribit import collect_options, minutes_since_last_snapshot
 from chronodesk_backend.collectors.news import collect_news
-from chronodesk_backend.config import NEWS_INTERVAL_MINUTES
+from chronodesk_backend.config import ENRICH_INTERVAL_MINUTES, NEWS_INTERVAL_MINUTES
 from chronodesk_backend.db import init_db
+from chronodesk_backend.enrich.pipeline import run_enrichment
 
 log = logging.getLogger("chronodesk.scheduler")
 
@@ -35,7 +39,7 @@ def main() -> None:
         logging.getLogger(noisy).setLevel(logging.WARNING)
     init_db()
 
-    news, options = _safe(collect_news), _safe(collect_options)
+    news, options, enrich = _safe(collect_news), _safe(collect_options), _safe(run_enrichment)
     news()
     # Skip the start-up snapshot if a recent one exists, so restarts
     # do not add extra snapshots between the hourly ones.
@@ -50,7 +54,23 @@ def main() -> None:
     sched.add_job(
         options, "cron", minute=0, id="options", name="options", coalesce=True, misfire_grace_time=600
     )
-    log.info("collectors running: news every %d min, options hourly", NEWS_INTERVAL_MINUTES)
+    # Enrichment can take minutes, so it runs inside the scheduler (its own thread,
+    # never two at once) instead of blocking start-up.
+    sched.add_job(
+        enrich,
+        "interval",
+        minutes=ENRICH_INTERVAL_MINUTES,
+        id="enrich",
+        name="enrich",
+        coalesce=True,
+        max_instances=1,
+        next_run_time=datetime.now(timezone.utc),
+    )
+    log.info(
+        "collectors running: news every %d min, enrich every %d min, options hourly",
+        NEWS_INTERVAL_MINUTES,
+        ENRICH_INTERVAL_MINUTES,
+    )
     try:
         sched.start()
     except (KeyboardInterrupt, SystemExit):

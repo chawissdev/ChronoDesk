@@ -17,16 +17,34 @@ def _client_kwargs() -> dict:
     return {}
 
 
-def get_chat_model(*, temperature: float = 0.2, think: bool = False) -> ChatOllama:
-    """Chat model. think=False turns off the model's long reasoning step,
-    which is faster for simple jobs such as tagging news."""
+def get_chat_model(
+    *, model: str | None = None, temperature: float = 0.2, think: bool | None = False
+) -> ChatOllama:
+    """Chat model (LLM_MODEL unless `model` is given).
+
+    think=False turns off the model's long reasoning step, which is faster for
+    simple jobs such as tagging news. Use think=None for models without a
+    reasoning mode, such as the translation model."""
     return ChatOllama(
-        model=LLM_MODEL,
+        model=model or LLM_MODEL,
         base_url=OLLAMA_BASE_URL,
         temperature=temperature,
         reasoning=think,
         client_kwargs=_client_kwargs(),
     )
+
+
+def ollama_available() -> bool:
+    """True if the Ollama server answers. Lets jobs skip quietly when it is off."""
+    import httpx
+
+    try:
+        httpx.get(
+            f"{OLLAMA_BASE_URL}/api/version", headers=_client_kwargs().get("headers"), timeout=3
+        ).raise_for_status()
+        return True
+    except httpx.HTTPError:
+        return False
 
 
 @lru_cache

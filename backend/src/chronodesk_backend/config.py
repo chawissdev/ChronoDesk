@@ -25,3 +25,14 @@ OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434")
 OLLAMA_API_KEY = os.environ.get("OLLAMA_API_KEY") or None
 LLM_MODEL = os.environ.get("LLM_MODEL", "qwen3.5:9b")
 EMBED_MODEL = os.environ.get("EMBED_MODEL", "qwen3-embedding:0.6b")
+# English -> Thai translation (Typhoon by SCB 10X). Chosen after comparing
+# qwen3.5:9b, gemma4:e4b and this model on real articles.
+TRANSLATE_MODEL = os.environ.get("TRANSLATE_MODEL", "scb10x/typhoon-translate1.5-4b")
+
+# --- Enrichment (Feature 1) ---
+ENRICH_INTERVAL_MINUTES = int(os.environ.get("ENRICH_INTERVAL_MINUTES", "5"))
+ENRICH_BATCH = int(os.environ.get("ENRICH_BATCH", "20"))
+# Two articles whose embeddings are at least this similar (cosine) and were
+# published within DEDUPE_WINDOW_HOURS of each other count as the same story.
+DEDUPE_THRESHOLD = float(os.environ.get("DEDUPE_THRESHOLD", "0.80"))
+DEDUPE_WINDOW_HOURS = int(os.environ.get("DEDUPE_WINDOW_HOURS", "48"))

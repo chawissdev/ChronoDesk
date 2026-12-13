@@ -8,14 +8,17 @@ from sqlalchemy import (
     Float,
     Index,
     MetaData,
+    SmallInteger,
     String,
     Table,
     Text,
     UniqueConstraint,
     create_engine,
     func,
+    inspect,
+    text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import ARRAY, REAL
 
 from chronodesk_backend.config import DATABASE_URL
 
@@ -33,13 +36,24 @@ articles = Table(
     Column("rss_summary", Text),  # short description from the feed, not the full article
     Column("published_at", DateTime(timezone=True), nullable=False),
     Column("fetched_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    # --- filled by enrich/ (Feature 1, week 2) ---
+    # --- filled by enrich/ (Feature 1) ---
+    # Step 1, tagger.py (English, LLM_MODEL)
     Column("summary", Text),
     Column("coins", ARRAY(String(16))),
     Column("sentiment", String(16)),
     Column("event_type", String(32)),
+    Column("enriched_at", DateTime(timezone=True)),
+    Column("enrich_attempts", SmallInteger, nullable=False, server_default="0"),
+    # Step 2, translate.py (Thai, TRANSLATE_MODEL). NULL = show English.
+    Column("title_th", Text),
+    Column("summary_th", Text),
+    Column("translated_at", DateTime(timezone=True)),
+    Column("translate_attempts", SmallInteger, nullable=False, server_default="0"),
+    # Step 3, dedupe.py (EMBED_MODEL). Same cluster_id = same story.
+    Column("embedding", ARRAY(REAL)),
     Column("cluster_id", BigInteger),
     Index("ix_articles_published_at", "published_at"),
+    Index("ix_articles_cluster_id", "cluster_id"),
 )
 
 # Feature 2: one row per option contract per hourly snapshot.
@@ -67,6 +81,30 @@ options_snapshots = Table(
 )
 
 
+def _add_missing_columns() -> None:
+    """create_all() never changes an existing table, so add new columns here.
+    Small stand-in for a migration tool (Alembic) while the schema is young."""
+    insp = inspect(engine)
+    with engine.begin() as conn:
+        for table in metadata.sorted_tables:
+            if not insp.has_table(table.name):
+                continue
+            existing = {c["name"] for c in insp.get_columns(table.name)}
+            for col in table.columns:
+                if col.name in existing:
+                    continue
+                ddl = f'ALTER TABLE {table.name} ADD COLUMN IF NOT EXISTS "{col.name}" {col.type.compile(dialect=engine.dialect)}'
+                if col.server_default is not None:
+                    ddl += f" DEFAULT {col.server_default.arg}"
+                if not col.nullable:
+                    ddl += " NOT NULL"
+                conn.execute(text(ddl))
+    for table in metadata.sorted_tables:
+        for index in table.indexes:
+            index.create(engine, checkfirst=True)
+
+
 def init_db() -> None:
-    """Create tables if they do not exist yet."""
+    """Create tables if they do not exist yet, then add any new columns."""
     metadata.create_all(engine)
+    _add_missing_columns()

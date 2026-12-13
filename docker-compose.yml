@@ -33,6 +33,7 @@ services:
       - neo4j_data:/data
 
   # Collects news every 20 min and BTC options every hour, 24/7 while Docker runs.
+  # Every 5 min it also asks the host's Ollama to tag, translate and group new articles.
   collector:
     build: ./backend
     restart: unless-stopped
@@ -43,6 +44,8 @@ services:
       OLLAMA_BASE_URL: http://host.docker.internal:11434
       LLM_MODEL: ${LLM_MODEL:-qwen3.5:9b}
       EMBED_MODEL: ${EMBED_MODEL:-qwen3-embedding:0.6b}
+      TRANSLATE_MODEL: ${TRANSLATE_MODEL:-scb10x/typhoon-translate1.5-4b}
+      ENRICH_INTERVAL_MINUTES: ${ENRICH_INTERVAL_MINUTES:-5}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
