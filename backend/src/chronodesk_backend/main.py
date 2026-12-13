@@ -1,12 +1,10 @@
 from datetime import datetime, timezone
-from pathlib import Path
 
-from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-# Shared settings live in ChronoDesk/.env (the repo root).
-load_dotenv(Path(__file__).resolve().parents[3] / ".env")
+import chronodesk_backend.config  # noqa: F401  (loads the repo-root .env first)
+from chronodesk_backend.api.routes import router
 
 app = FastAPI(title="ChronoDesk API", version="0.1.0")
 
@@ -16,6 +14,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.include_router(router, prefix="/api")
 
 
 @app.get("/health")

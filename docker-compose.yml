@@ -1,5 +1,7 @@
-# Local databases for ChronoDesk. Start with: docker compose up -d
+# ChronoDesk local stack. Start everything with: docker compose up -d --build
 # Values come from the .env file in this folder.
+name: chronodesk
+
 services:
   postgres:
     image: postgres:17
@@ -12,6 +14,11 @@ services:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   neo4j:
     image: neo4j:5-community
@@ -24,6 +31,17 @@ services:
       - "7687:7687" # bolt (used by Python)
     volumes:
       - neo4j_data:/data
+
+  # Collects news every 20 min and BTC options every hour, 24/7 while Docker runs.
+  collector:
+    build: ./backend
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-chronodesk}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-chronodesk}
+      NEWS_INTERVAL_MINUTES: ${NEWS_INTERVAL_MINUTES:-20}
+    depends_on:
+      postgres:
+        condition: service_healthy
 
 volumes:
   postgres_data:
