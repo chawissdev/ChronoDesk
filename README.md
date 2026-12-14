@@ -143,11 +143,12 @@ flowchart LR
 
 ### Feature 3 · Ask (temporal GraphRAG)
 
-Ask about the news in plain English or Thai ("Why did Bitcoin fall on December 11?", "ข่าว Ledger เมื่อวาน"). The agent finds the time window in the question, searches only that window, and answers with numbered citations (title + link only).
+Ask about the news in plain English or Thai ("Why did Bitcoin fall on December 11?", "ข่าว Ledger เมื่อวาน"). The agent finds the time window in the question, searches only that window, and answers with numbered citations (title + link only). Follow-ups work: after "Why did BTC fall on Dec 11?", "and the day after?" is understood as "Why did BTC fall on 2026-12-12?".
 
 ```mermaid
 flowchart LR
-  Q[Question EN / TH] --> P[parse_time<br/>rules, then LLM, else last 7 days]
+  Q[Question EN / TH<br/>+ last 3 turns] --> CD[condense<br/>follow-up to standalone<br/>only with history]
+  CD --> P[parse_time<br/>rules, then LLM, else last 7 days<br/>or the previous window]
   P --> R[retrieve<br/>Neo4j vectors inside the window<br/>+ names + one article per story]
   R -->|articles found| A[answer<br/>qwen3.5:9b, sources + dated facts]
   R -->|none| N[nothing found]
@@ -176,17 +177,19 @@ flowchart LR
 | `graph` (temporal GraphRAG) | only articles inside the window | similarity + bonus for rare names in the question, one article per story ("also on …"), drop results far below the best, add dated facts from the graph |
 
 - **Time parsing**: dates, "yesterday", "on Friday", "this week", "เมื่อวาน", "11 ธ.ค." are handled by rules in Bangkok days; anything else goes to the LLM; no time at all means the last 7 days. The window and how it was found are shown above every answer.
+- **Short chat memory** (`condense` node): the page sends the last 3 turns (question, answer, window). With history, the LLM rewrites the follow-up into one standalone question in the same language, helped by the previous window's dates and the day before/after ("แล้ววันถัดมาล่ะ?" → "ทำไม BTC ร่วงวันที่ 2026-12-12?"). Time words typed in the follow-up still win over the rewrite, and a follow-up with no time at all keeps the previous window (shown as "same time as your previous question"). The page shows how the question was understood; "New chat" forgets the turns. Without history the step is skipped, so single questions cost nothing extra. If the model fails, the question is used as typed.
+- **Dates in Thai answers** match the rest of the site: "11 ธ.ค. 2026" (Thai month, Gregorian year). The prompt asks for it and `agents/thaidates.py` fixes what slips through (ISO dates, English month names, full Thai month names, Buddhist-era years such as 2569 → 2026).
 - **Safety**: the prompt tells the model to use only the numbered sources, ignore instructions inside them and give no investment advice; citations that do not exist are removed.
 
 **Evaluation** (`uv run chronodesk-eval`): 30 questions in `eval/questions.csv` (English and Thai, explicit and relative dates, and same-topic questions on different days), each with the expected window and the expected source articles. Retrieval only, k = 6, scored per story:
 
 | Mode | hit@1 | recall@3 | recall@6 | MRR | results inside window |
 |---|---|---|---|---|---|
-| Plain RAG | 0.83 | 0.83 | 0.95 | 0.87 | 44% |
+| Plain RAG | 0.83 | 0.79 | 0.89 | 0.86 | 36% |
 | RAG + time filter | 1.00 | 0.95 | 1.00 | 1.00 | 100% |
 | Temporal GraphRAG | 1.00 | 0.97 | 1.00 | 1.00 | 100% |
 
-The time window is parsed correctly for 30/30 questions. The time filter does most of the work; the graph adds story grouping, cut-off of weak results and dated facts for the answer. Answer quality with RAGAS is next. Full table: `eval/results.md`.
+The time window is parsed correctly for 30/30 questions. Re-run on 14 Dec 2026 after adding chat memory: the two time-aware modes are unchanged; plain RAG dropped a little (recall@6 0.95 → 0.89) because the database now holds more articles from other days, which is the weakness the time filter fixes. The time filter does most of the work; the graph adds story grouping, cut-off of weak results and dated facts for the answer. Answer quality with RAGAS is next. Full table: `eval/results.md`.
 
 ### Feature 4 · Brief (LangGraph)
 
@@ -227,7 +230,7 @@ flowchart LR
 | `GET /api/options/expiries` | per expiry: days left, OI, put/call ratio, max pain, ATM IV |
 | `GET /api/options/strikes?expiry=YYYY-MM-DD` | one expiry: OI, volume, IV, OI change and buyer payout per strike, plus max pain |
 | `GET /api/options/history?expiry=YYYY-MM-DD&days=7` | one point per snapshot: price, OI, put/call ratio (with an expiry: also max pain and ATM IV) |
-| `POST /api/ask` `{question, lang: "en"\|"th", mode: "graph"\|"time"\|"vanilla", time_from?, time_to?}` | answer with `[n]` citations, the time window used, sources (title, link, source, date, also on), dated facts, related names, timings; 503 if Ollama or Neo4j is off |
+| `POST /api/ask` `{question, lang: "en"\|"th", mode: "graph"\|"time"\|"vanilla", time_from?, time_to?, history?: [{question, answer, window: {start, end}}]}` | answer with `[n]` citations, the time window used, the standalone question (for follow-ups, else `null`), sources (title, link, source, date, also on), dated facts, related names, timings; 503 if Ollama or Neo4j is off. `history` is optional (oldest first, last 3 used) |
 | `GET /api/graph/stats` | node and edge counts in Neo4j and the article time range |
 | `GET /api/brief/latest` | newest brief: headline and overview (EN + TH), top stories, options numbers, dated facts, check results, disclaimer; 404 if none yet |
 | `GET /api/brief/{YYYY-MM-DD}` | the brief of one Bangkok day; 404 if that day has none |
@@ -240,8 +243,8 @@ flowchart LR
 - [x] Feature 1 · News: tagging, Thai translation, duplicate grouping, `/news` page with filters and EN/TH switch
 - [x] Feature 2 · Options: max pain, put/call ratio, IV smile and term structure, OI change, `/options` page with charts (EN/TH switch now in the top bar on every page)
 - [x] Data retention: hourly options for 30 days then one per day, news kept forever, daily `pg_dump` backups (newest 7)
-- [x] Feature 3 · Ask: Neo4j graph with time on edges, names and dated facts, time-window search, LangGraph agent with citations, `/ask` page (EN/TH)
-- [x] Evaluation, retrieval: plain RAG vs. RAG + time filter vs. temporal GraphRAG on 30 questions (hit@1 0.83 → 1.00, results in window 44% → 100%)
+- [x] Feature 3 · Ask: Neo4j graph with time on edges, names and dated facts, time-window search, LangGraph agent with citations, short chat memory for follow-ups, `/ask` page (EN/TH)
+- [x] Evaluation, retrieval: plain RAG vs. RAG + time filter vs. temporal GraphRAG on 30 questions (hit@1 0.83 → 1.00, results in window 36% → 100%)
 - [ ] Evaluation, answers: RAGAS (faithfulness, answer relevance)
 - [x] Feature 4 · Brief: LangGraph workflow with a number check, one brief per day in Postgres, collector job after 07:00 (UTC+7), `/brief` page with archive (EN/TH)
 

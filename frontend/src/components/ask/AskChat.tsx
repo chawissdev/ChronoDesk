@@ -3,15 +3,24 @@
 import { useRef, useState, type FormEvent } from "react";
 import AskAnswer from "@/components/ask/AskAnswer";
 import { dict, type Lang } from "@/lib/i18n";
-import { ASK_MODES, AskOffline, postAsk, type AskMode, type AskResponse } from "@/lib/ask";
+import {
+  ASK_HISTORY_TURNS,
+  ASK_MODES,
+  AskOffline,
+  postAsk,
+  type AskHistoryTurn,
+  type AskMode,
+  type AskResponse,
+} from "@/lib/ask";
 
 type Turn =
   | { id: number; question: string; status: "loading" }
   | { id: number; question: string; status: "done"; result: AskResponse }
   | { id: number; question: string; status: "error"; message: string };
 
-// The Ask chat. Each question is answered on its own (no memory of earlier turns);
-// newest answer first. Talks to the backend straight from the browser.
+// The Ask chat, newest answer first. Short memory: each question is sent with the last
+// few answered turns, so the backend can resolve follow-ups like "and the day after?".
+// "New chat" forgets them. Talks to the backend straight from the browser.
 export default function AskChat({ lang }: { lang: Lang }) {
   const t = dict[lang].ask;
   const [question, setQuestion] = useState("");
@@ -26,6 +35,14 @@ export default function AskChat({ lang }: { lang: Lang }) {
     const text = q.trim();
     if (text.length < 3 || busy) return;
     const id = nextId.current++;
+    const history: AskHistoryTurn[] = turns
+      .flatMap((x) =>
+        x.status === "done"
+          ? [{ question: x.question, answer: x.result.answer, window: { start: x.result.window.start, end: x.result.window.end } }]
+          : [],
+      )
+      .slice(0, ASK_HISTORY_TURNS)
+      .reverse();
     setTurns((all) => [{ id, question: text, status: "loading" }, ...all]);
     setQuestion("");
     let next: Turn;
@@ -36,6 +53,7 @@ export default function AskChat({ lang }: { lang: Lang }) {
         mode,
         ...(from ? { time_from: from } : {}),
         ...(to ? { time_to: to } : {}),
+        ...(history.length ? { history } : {}),
       });
       next = { id, question: text, status: "done", result };
     } catch (e) {
@@ -132,6 +150,19 @@ export default function AskChat({ lang }: { lang: Lang }) {
           </fieldset>
         </div>
         <p className="text-xs text-zinc-500">{t.modes[mode][1]}</p>
+        <div className="flex flex-wrap items-center gap-3 text-xs text-zinc-500">
+          <span>{t.followUps}</span>
+          {turns.length > 0 && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setTurns([])}
+              className="rounded-full border border-white/10 px-3 py-1 text-zinc-300 transition-colors hover:border-purple-400/50 hover:text-white disabled:opacity-40"
+            >
+              {t.newChat}
+            </button>
+          )}
+        </div>
       </form>
 
       {turns.map((turn) => (

@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 
 BKK = timezone(timedelta(hours=7))
 
-Source = Literal["question", "llm", "explicit", "default", "none"]
+Source = Literal["question", "llm", "explicit", "default", "none", "history"]  # history: kept from the last turn
 
 
 @dataclass

@@ -40,6 +40,12 @@ export default function AskAnswer({ result, lang, anchor }: { result: AskRespons
         <span className="ml-auto text-zinc-500">{t.took(result.timings.total)}</span>
       </div>
 
+      {result.standalone_question && (
+        <p className="text-xs text-zinc-500">
+          {t.understoodAs}: <span className="text-zinc-300">“{result.standalone_question}”</span>
+        </p>
+      )}
+
       <div className="whitespace-pre-line text-[15px] leading-relaxed text-zinc-100">
         {withCitations(result.answer, prefix)}
       </div>

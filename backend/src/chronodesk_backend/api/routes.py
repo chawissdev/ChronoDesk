@@ -295,12 +295,27 @@ def option_history(
 # --- Feature 3: Ask --------------------------------------------------------------
 
 
+class AskWindow(BaseModel):
+    start: datetime | None = None
+    end: datetime | None = None
+
+
+class AskTurn(BaseModel):
+    question: str = Field(max_length=500)
+    answer: str = Field("", max_length=4000)
+    window: AskWindow | None = None
+
+
 class AskRequest(BaseModel):
     question: str = Field(min_length=3, max_length=500)
     lang: Literal["en", "th"] = "en"
     mode: Literal["graph", "time", "vanilla"] = "graph"
     time_from: date | None = Field(None, description="Optional start day (Asia/Bangkok); overrides the question")
     time_to: date | None = Field(None, description="Optional last day, included")
+    history: list[AskTurn] = Field(
+        default_factory=list, max_length=10,
+        description="Optional earlier turns of this chat, oldest first, so follow-ups work (the last 3 are used)",
+    )  # fmt: skip
 
 
 def _ask_backends_up() -> None:
@@ -321,7 +336,20 @@ def ask_question(req: AskRequest) -> dict:
     if req.time_from and req.time_to and req.time_from > req.time_to:
         raise HTTPException(422, "time_from must be on or before time_to")
     _ask_backends_up()
-    return ask(req.question, lang=req.lang, mode=req.mode, time_from=req.time_from, time_to=req.time_to)
+    history = [
+        {
+            "question": t.question,
+            "answer": t.answer,
+            "window": {
+                "start": t.window.start.isoformat() if t.window and t.window.start else None,
+                "end": t.window.end.isoformat() if t.window and t.window.end else None,
+            },
+        }
+        for t in req.history
+    ]
+    return ask(
+        req.question, lang=req.lang, mode=req.mode, time_from=req.time_from, time_to=req.time_to, history=history
+    )
 
 
 @router.get("/graph/stats")

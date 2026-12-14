@@ -25,12 +25,15 @@ export type AskFact = { date: string; text: string; article_id: number; n: numbe
 export type AskWindow = {
   start: string | null;
   end: string | null;
-  source: "question" | "llm" | "explicit" | "default" | "none";
+  // history: a follow-up without time words keeps the previous turn's window
+  source: "question" | "llm" | "explicit" | "default" | "none" | "history";
   phrase: string | null;
 };
 
 export type AskResponse = {
   question: string;
+  // the follow-up rewritten as a full question (null when it was asked as is)
+  standalone_question?: string | null;
   mode: AskMode;
   lang: Lang;
   answer: string;
@@ -43,12 +46,22 @@ export type AskResponse = {
   timings: Record<string, number>;
 };
 
+// One earlier turn sent back so follow-ups work ("and the day after?"). Oldest first.
+export type AskHistoryTurn = {
+  question: string;
+  answer: string;
+  window: { start: string | null; end: string | null } | null;
+};
+
+export const ASK_HISTORY_TURNS = 3;
+
 export type AskRequest = {
   question: string;
   lang: Lang;
   mode: AskMode;
   time_from?: string;
   time_to?: string;
+  history?: AskHistoryTurn[];
 };
 
 export class AskOffline extends Error {}
