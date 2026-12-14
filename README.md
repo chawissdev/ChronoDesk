@@ -64,6 +64,8 @@ The `collector` service runs all the time while Docker is up:
 | Retention | thin old options snapshots (see below) | daily 03:30 UTC |
 | Brief | LangGraph market brief of the last 24 h (see Feature 4) | checks hourly at :02, writes after 07:00 Bangkok (00:00 UTC) |
 
+RSS fetching is polite: conditional GET (an unchanged feed answers `304`), one retry after `429`/`5xx` that waits for `Retry-After` (at most 30 s), and a bot-check HTML page counts as a failure instead of "0 new". A feed that fails 3 runs in a row is logged as `ERROR`. CoinDesk rate-limits quick repeat requests (`429`); the next run catches up because each feed lists its last 20–40 items.
+
 Deribit's free API only gives the current state, so these hourly snapshots are the history.
 All times are stored in UTC. Logs: `docker compose logs -f collector`.
 To run it outside Docker: `cd backend && uv run chronodesk-collect`.
