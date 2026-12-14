@@ -114,3 +114,23 @@ def graph_facts(article_ids: list[int], limit: int) -> list[dict]:
     except Exception:  # the graph is optional for the brief
         log.exception("brief: reading facts from Neo4j failed")
         return []
+
+
+def entity_names(article_ids: list[int]) -> list[str]:
+    """Company and product names the graph step found in these articles, plus their coin
+    tickers. The Thai translation keeps them in English ("Ledger" must not become a Thai
+    word). People and places are left out: Thai normally spells them in Thai script
+    (Donald Trump -> โดนัลด์ ทรัมป์), which is not an error."""
+    if not article_ids:
+        return []
+    a = articles.c
+    with engine.connect() as conn:
+        rows = conn.execute(select(a.entities, a.coins).where(a.id.in_(article_ids))).all()
+    names: dict[str, str] = {}
+    for r in rows:
+        for e in r.entities or []:
+            if e.get("name") and e.get("type") not in ("person", "place"):
+                names.setdefault(e["name"].lower(), e["name"])
+        for c in r.coins or []:
+            names.setdefault(c.lower(), c)
+    return sorted(names.values(), key=len, reverse=True)

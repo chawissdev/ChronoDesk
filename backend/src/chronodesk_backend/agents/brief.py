@@ -9,10 +9,11 @@
 - write:     LLM_MODEL writes a headline and 2-4 overview sentences citing [n]
 - check:     drops bad citations, sentences with numbers not found in our data
              (brief/numbers.py) and anything that reads like buy/sell advice
-- translate: Thai via TRANSLATE_MODEL; a Thai sentence whose numbers differ from the
-             English one (or that breaks a word into mixed scripts) is replaced by the
-             English sentence. Graph facts stay in English: they are short name-heavy
-             triples, and the translator turned names like "Ledger" into Thai words.
+- translate: Thai via TRANSLATE_MODEL with brief/thai.py: names from the graph, tickers
+             and a few crypto terms are kept in English (placeholders on a second pass),
+             and a sentence that drifts (lost name, invented buy/sell or coin words,
+             flipped key word, odd length) or changes a number is shown in English.
+             Graph facts are translated the same way, names masked from the start.
 - assemble:  one JSON document, saved once per day (brief/store.py)
 
 The model only sees titles, our own AI summaries, graph facts and options numbers.
@@ -67,6 +68,7 @@ class BriefState(TypedDict, total=False):
     options: dict | None
     top: list[dict]  # chosen stories, numbered 1..n in this order
     facts: list[dict]
+    names: list[str]  # entity names + tickers of the chosen stories, kept in English
     draft: dict | None  # {"headline", "overview": [...]} from the model, None = no AI
     status: str  # ok | no_ai | no_news
     headline: dict  # {"en", "th"}
@@ -257,7 +259,12 @@ def do_select(state: BriefState) -> BriefState:
     top = select_top(state["stories"], state["start"], state["end"], BRIEF_TOP_STORIES)
     ids = [i for s in top for i in s["article_ids"]]
     facts = pick_facts(data.graph_facts(ids, 60), top, BRIEF_MAX_FACTS)
-    return {"top": top, "facts": facts, "timings": _timed(state, "select", t)}
+    try:
+        names = data.entity_names(ids)
+    except Exception:
+        log.exception("brief: reading entity names failed")
+        names = []
+    return {"top": top, "facts": facts, "names": names, "timings": _timed(state, "select", t)}
 
 
 def has_stories(state: BriefState) -> str:
@@ -329,38 +336,56 @@ def check(state: BriefState) -> BriefState:
 
 
 def translate(state: BriefState) -> BriefState:
-    """English -> Thai for the parts the model wrote. Stories already have Thai titles
-    and summaries from Feature 1."""
+    """English -> Thai for the parts the model wrote and for the graph facts. Stories
+    already have Thai titles and summaries from Feature 1."""
     t = time.perf_counter()
     if state["status"] != "ok":
         return {"timings": _timed(state, "translate", t)}
+    from chronodesk_backend.brief.thai import translate_guarded
     from chronodesk_backend.enrich.translate import translate_th
 
     checks = state["checks"]
+    names = state.get("names", [])
     fallbacks = 0
+    log_rows: list[dict] = []
 
-    def to_thai(english: str) -> str:
-        nonlocal fallbacks
+    def safe_translate(text: str) -> str | None:
         try:
-            thai = translate_th(english)
+            return translate_th(text)
         except Exception:
             log.exception("brief: translation failed")
-            thai = None
-        if good_thai(english, thai):
-            return thai
-        fallbacks += 1
-        return english
+            return None
 
-    headline = {**state["headline"], "th": to_thai(state["headline"]["en"])}
+    def to_thai(english: str, masked_first: bool = False) -> str | None:
+        thai, info = translate_guarded(english, names, safe_translate, masked_first=masked_first)
+        if thai is not None and not good_thai(english, thai):
+            info["rejected"].append("numbers or mixed-script word")
+            thai = None
+        if info["rejected"]:
+            log_rows.append({"text": english, "pass": info["pass"] if thai else None, "rejected": info["rejected"]})
+        return thai
+
+    def sentence(english: str) -> str:
+        nonlocal fallbacks
+        thai = to_thai(english)
+        if thai is None:
+            fallbacks += 1
+            return english
+        return thai
+
+    headline = {**state["headline"], "th": sentence(state["headline"]["en"])}
     overview = []
     for o in state["overview"]:
         if "th" in o:  # template sentence, already Thai
             overview.append(o)
             continue
         body, marks = split_cites(o["en"])
-        overview.append({**o, "th": (to_thai(body) + (" " + marks if marks else "")).strip()})
+        overview.append({**o, "th": (sentence(body) + (" " + marks if marks else "")).strip()})
+    facts = [{**f, "text_th": to_thai(f["text"], masked_first=True)} for f in state.get("facts", [])]
     checks["thai_fallbacks"] = fallbacks
-    return {"headline": headline, "overview": overview, "checks": checks,
+    checks["facts_translated"] = sum(1 for f in facts if f["text_th"])
+    checks["thai_rejected"] = log_rows  # what the drift check caught, for review
+    return {"headline": headline, "overview": overview, "facts": facts, "checks": checks,
             "timings": _timed(state, "translate", t)}  # fmt: skip
 
 
@@ -412,7 +437,7 @@ def assemble(s: BriefState, total: float) -> dict:
         }
         for n, x in enumerate(s["top"], 1)
     ]
-    facts = [{"date": f["date"], "text": f["text"], "n": f["n"]} for f in s.get("facts", [])]
+    facts = [{"date": f["date"], "text": f["text"], "text_th": f.get("text_th"), "n": f["n"]} for f in s.get("facts", [])]
     return {
         "date": s["day"].isoformat(),
         "status": s["status"],

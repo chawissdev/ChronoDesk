@@ -59,7 +59,7 @@ export type Brief = {
   overview: { en: string; th: string; cites: number[] }[];
   stories: BriefStory[];
   options: BriefOptions | null;
-  facts: { date: string; text: string; n: number }[];
+  facts: { date: string; text: string; text_th?: string | null; n: number }[];
   stats: { articles: number; stories: number; waiting_for_ai?: number };
   checks: {
     numbers_checked: number;

@@ -142,14 +142,16 @@ function BriefView({ brief, lang, t }: { brief: Brief; lang: Lang; t: T }) {
         <section className="space-y-2">
           <div>
             <h3 className="text-sm font-semibold">{b.facts}</h3>
-            {b.factsHint && <p className="text-xs text-zinc-500">{b.factsHint}</p>}
+            {lang === "th" && brief.facts.some((f) => !f.text_th) && (
+              <p className="text-xs text-zinc-500">{b.factsHint}</p>
+            )}
           </div>
           <ol className="relative space-y-2 border-l border-white/10 pl-4 text-sm">
             {brief.facts.map((f, i) => (
-              <li key={i} className="relative" lang="en">
+              <li key={i} className="relative" lang={lang === "th" && f.text_th ? "th" : "en"}>
                 <span className="absolute -left-[21px] top-1.5 h-2 w-2 rounded-full bg-emerald-400/70" />
                 <span className="font-mono text-xs text-zinc-500">{fmtDay(f.date, lang, false)}</span>{" "}
-                <span className="text-zinc-300">{f.text}</span>{" "}
+                <span className="text-zinc-300">{(lang === "th" && f.text_th) || f.text}</span>{" "}
                 <a href={`#story-${f.n}`} className="text-xs text-emerald-300 hover:underline">
                   [{f.n}]
                 </a>
