@@ -1,4 +1,5 @@
 import { apiGet } from "@/lib/api";
+import { dateLocale } from "@/lib/i18n";
 
 // Shapes returned by the backend's /api/options/* endpoints.
 // Open interest (OI) and volume are in contracts; 1 contract = 1 BTC.
@@ -139,7 +140,7 @@ export const fmtSigned = (n: number) => `${n > 0 ? "+" : ""}${num.format(n)}`;
 
 export function fmtExpiry(expiry: string, lang: "en" | "th"): string {
   // Gregorian years in Thai too: expiry codes on exchanges use them.
-  return new Intl.DateTimeFormat(lang === "th" ? "th-TH-u-ca-gregory" : "en-GB", {
+  return new Intl.DateTimeFormat(dateLocale(lang), {
     day: "numeric",
     month: "short",
     year: "2-digit",
@@ -148,7 +149,7 @@ export function fmtExpiry(expiry: string, lang: "en" | "th"): string {
 }
 
 export function fmtTime(iso: string, lang: "en" | "th"): string {
-  return new Intl.DateTimeFormat(lang === "th" ? "th-TH" : "en-GB", {
+  return new Intl.DateTimeFormat(dateLocale(lang), {
     day: "numeric",
     month: "short",
     hour: "2-digit",

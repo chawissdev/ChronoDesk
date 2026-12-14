@@ -1,8 +1,6 @@
 import { Suspense } from "react";
 import BriefDesk from "@/components/brief/BriefDesk";
-import { features } from "@/lib/features";
-
-const feature = features[3];
+import FeatureHeader from "@/components/FeatureHeader";
 
 function BriefSkeleton() {
   return (
@@ -25,10 +23,7 @@ function BriefSkeleton() {
 export default function BriefPage({ searchParams }: PageProps<"/brief">) {
   return (
     <section className="space-y-6">
-      <div className={`rounded-2xl bg-linear-to-r ${feature.accent} p-6 text-white`}>
-        <h1 className="text-3xl font-semibold">Morning {feature.name}</h1>
-        <p className="mt-1 opacity-90">{feature.summary}</p>
-      </div>
+      <FeatureHeader href="/brief" />
       <Suspense fallback={<BriefSkeleton />}>
         <BriefDesk searchParams={searchParams} />
       </Suspense>

@@ -1,8 +1,6 @@
 import { Suspense } from "react";
 import OptionsDesk from "@/components/options/OptionsDesk";
-import { features } from "@/lib/features";
-
-const feature = features[1];
+import FeatureHeader from "@/components/FeatureHeader";
 
 function DeskSkeleton() {
   return (
@@ -25,10 +23,7 @@ function DeskSkeleton() {
 export default function OptionsPage({ searchParams }: PageProps<"/options">) {
   return (
     <section className="space-y-6">
-      <div className={`rounded-2xl bg-linear-to-r ${feature.accent} p-6 text-white`}>
-        <h1 className="text-3xl font-semibold">BTC {feature.name}</h1>
-        <p className="mt-1 opacity-90">{feature.summary}</p>
-      </div>
+      <FeatureHeader href="/options" />
       <Suspense fallback={<DeskSkeleton />}>
         <OptionsDesk searchParams={searchParams} />
       </Suspense>

@@ -1,5 +1,5 @@
 import { apiGet } from "@/lib/api";
-import type { Lang } from "@/lib/i18n";
+import { dateLocale, type Lang } from "@/lib/i18n";
 import type { Sentiment, StorySource } from "@/lib/news";
 
 export type BriefStatus = "ok" | "no_ai" | "no_news";
@@ -96,9 +96,9 @@ export const fetchLatestBrief = () => apiGet<Brief>("/api/brief/latest");
 export const fetchBrief = (day: string) => apiGet<Brief>(`/api/brief/${day}`);
 export const fetchBriefs = (limit = 30) => apiGet<BriefListItem[]>(`/api/briefs?limit=${limit}`);
 
-// "Sun 13 Dec 2026" (Thai: Buddhist year, as Thai readers expect for a date).
+// "Sun 13 Dec 2026" (Thai: Thai names, Gregorian year, like the rest of the site).
 export function fmtDay(day: string, lang: Lang, long = true): string {
-  return new Intl.DateTimeFormat(lang === "th" ? "th-TH" : "en-GB", {
+  return new Intl.DateTimeFormat(dateLocale(lang), {
     weekday: long ? "short" : undefined,
     day: "numeric",
     month: "short",

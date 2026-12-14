@@ -1,5 +1,5 @@
 import { API_URL } from "@/lib/api";
-import type { Lang } from "@/lib/i18n";
+import { dateLocale, type Lang } from "@/lib/i18n";
 
 // Types and the POST call for Feature 3 "Ask" (backend: POST /api/ask).
 
@@ -82,7 +82,7 @@ function bkkMidnight(iso: string): boolean {
 // "11 Dec 2026", "9 – 11 Dec 2026" or, for rolling windows, dates with times.
 export function formatWindow(w: AskWindow, lang: Lang): string | null {
   if (!w.start || !w.end) return null;
-  const locale = lang === "th" ? "th-TH" : "en-GB";
+  const locale = dateLocale(lang);
   const start = new Date(w.start);
   const wholeDays = bkkMidnight(w.start) && bkkMidnight(w.end);
   if (wholeDays) {
@@ -95,7 +95,7 @@ export function formatWindow(w: AskWindow, lang: Lang): string | null {
 }
 
 export function formatDay(iso: string, lang: Lang): string {
-  return new Intl.DateTimeFormat(lang === "th" ? "th-TH" : "en-GB", {
+  return new Intl.DateTimeFormat(dateLocale(lang), {
     timeZone: BKK,
     day: "numeric",
     month: "short",

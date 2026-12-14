@@ -4,6 +4,12 @@
 export const LANGS = ["en", "th"] as const;
 export type Lang = (typeof LANGS)[number];
 
+// Date locale for Intl: Thai month names with Gregorian years (2026, not 2569),
+// the same everywhere on the site and in the AI answers.
+export function dateLocale(lang: Lang): string {
+  return lang === "th" ? "th-TH-u-ca-gregory" : "en-GB";
+}
+
 export function isLang(value: unknown): value is Lang {
   return typeof value === "string" && (LANGS as readonly string[]).includes(value);
 }
@@ -299,7 +305,7 @@ const th: typeof en = {
     droppedTitle: "ประโยคที่ถูกตัดออก",
     thaiFallback: (n: number) => `${n} บรรทัดแสดงเป็นภาษาอังกฤษ เพราะคำแปลไม่ผ่านการตรวจ`,
     options: "ออปชัน BTC ณ ท้ายช่วงเวลา",
-    optionsNone: "ไม่มีข้อมูลออปชันในช่วงนี้ เริ่มเก็บข้อมูลออปชันตั้งแต่ 13 ธ.ค. 2569",
+    optionsNone: "ไม่มีข้อมูลออปชันในช่วงนี้ เริ่มเก็บข้อมูลออปชันตั้งแต่ 13 ธ.ค. 2026",
     vsHours: (h: number) => `เทียบกับ ${h} ชม.ก่อน`,
     nearest: "หมดอายุใกล้สุด",
     biggest: "หมดอายุที่ใหญ่สุด",

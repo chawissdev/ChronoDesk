@@ -1,8 +1,6 @@
 import { Suspense } from "react";
 import NewsFeed from "@/components/news/NewsFeed";
-import { features } from "@/lib/features";
-
-const feature = features[0];
+import FeatureHeader from "@/components/FeatureHeader";
 
 function FeedSkeleton() {
   return (
@@ -24,10 +22,7 @@ function FeedSkeleton() {
 export default function NewsPage({ searchParams }: PageProps<"/news">) {
   return (
     <section className="space-y-6">
-      <div className={`rounded-2xl bg-linear-to-r ${feature.accent} p-6 text-white`}>
-        <h1 className="text-3xl font-semibold">{feature.name}</h1>
-        <p className="mt-1 opacity-90">{feature.summary}</p>
-      </div>
+      <FeatureHeader href="/news" />
       <Suspense fallback={<FeedSkeleton />}>
         <NewsFeed searchParams={searchParams} />
       </Suspense>
