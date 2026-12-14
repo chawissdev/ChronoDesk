@@ -11,6 +11,18 @@ Trading research is scattered across many sites. ChronoDesk puts it in one place
 | **Ask** | Chat about the news in any time window, with citations | Temporal GraphRAG + LangGraph |
 | **Brief** | Automatic market brief every morning at 07:00 (Asia/Bangkok) | LangGraph |
 
+## Screenshots
+
+| News | Options |
+|---|---|
+| ![News page: stories with our AI summary, tags and filters](docs/screenshots/news.png) | ![Options page: BTC price, open interest, put/call ratio and expiries](docs/screenshots/options.png) |
+| **Ask** (follow-up "And the day after?" understood as a question about 12 Dec, with citations) | **Brief** (English) |
+| ![Ask page: answer with numbered citations, timeline and sources](docs/screenshots/ask.png) | ![Morning brief in English with checked numbers](docs/screenshots/brief-en.png) |
+| **Brief** (Thai) | |
+| ![Morning brief in Thai](docs/screenshots/brief-th.png) | |
+
+Screens show only titles, our AI summaries and links, never publisher text.
+
 ## Architecture
 
 ```mermaid
@@ -247,5 +259,13 @@ flowchart LR
 - [x] Evaluation, retrieval: plain RAG vs. RAG + time filter vs. temporal GraphRAG on 30 questions (hit@1 0.83 → 1.00, results in window 36% → 100%)
 - [ ] Evaluation, answers: RAGAS (faithfulness, answer relevance)
 - [x] Feature 4 · Brief: LangGraph workflow with a number check, one brief per day in Postgres, collector job after 07:00 (UTC+7), `/brief` page with archive (EN/TH)
+- [x] Thai brief quality: drift check with protected names, English fallback, translated graph facts
+
+### Known limits
+
+- **Feeds**: CoinDesk sometimes answers `429` (too many requests); the next run catches up. Decrypt posts less often, so quiet hours are normal.
+- **Thai translation**: Typhoon can still misspell transliterated names that are not in the protected list (e.g. "MicroStrategy" → "ไมโครสเตรทีกี"). Lines that fail the drift check stay in English (about 4 of 54 lines on 9–14 Dec 2026).
+- **Ask follow-ups** add one LLM call (about 10 s on a local GPU) to rewrite the question; single questions are not slower. Memory lives in the page only and is lost on reload.
+- The top navigation labels (News, Options, Ask, Brief) stay in English in Thai mode.
 
 > Research tool, not investment advice.
